@@ -210,7 +210,7 @@ export const createTableNode = (
 export const getNodeFromSchemaTree = (
   schemaTree: SchemaTree,
   id: string,
-): { node: TreeNode; parent: SchemaTree | TreeNode } | undefined => {
+): { node: TreeNode; parent: TreeNode | null } | undefined => {
   const [sectionPart1, sectionPart2, sectionPart3] = id.split(":")
   const section = `${sectionPart1}:${sectionPart2}:${sectionPart3}`
   let currentNode = schemaTree[section]
@@ -219,7 +219,7 @@ export const getNodeFromSchemaTree = (
     return undefined
   }
 
-  let parent: SchemaTree | TreeNode = schemaTree
+  let parent: TreeNode | null = null
 
   while (currentNode.id !== id) {
     let child: TreeNode | undefined
@@ -251,19 +251,14 @@ export const updateAndGetSchemaTree = (
   }
 
   const { node, parent } = result
-  const newTree = { ...schemaTree }
-  if (node) {
-    const updatedNode = update(node)
-    if (parent.id) {
-      parent.children = (parent.children as TreeNode[]).map(
-        (child: TreeNode) => (child.id === id ? updatedNode : child),
-      )
-    } else {
-      newTree[id] = updatedNode
-    }
+  const updatedNode = update(node)
+  if (!parent) {
+    return { ...schemaTree, [id]: updatedNode }
   }
-
-  return newTree
+  parent.children = parent.children.map((child) =>
+    child.id === id ? updatedNode : child,
+  )
+  return { ...schemaTree }
 }
 
 export const findRowIndexById = (
