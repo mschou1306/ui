@@ -59,12 +59,6 @@ import {
   isTimestamp,
   mapColumnTypeToUI,
 } from "../../Import/ImportCSVFiles/utils"
-import {
-  LIVEVIEWS_GROUP_KEY,
-  MATVIEWS_GROUP_KEY,
-  TABLES_GROUP_KEY,
-  VIEWS_GROUP_KEY,
-} from "../localStorageUtils"
 import { TreeNavigationOptions } from "../VirtualTables"
 import { CaretRightIcon, ClockIcon, InfoIcon } from "@phosphor-icons/react"
 
@@ -88,13 +82,16 @@ const isTableNodeKind = (kind: TreeNodeKind): kind is QuestDB.TableKind =>
   TABLE_NODE_KINDS.includes(kind)
 
 type Props = Readonly<{
+  objectId?: number
   id: string
   index: number
+  level: number
   kind: TreeNodeKind
   name: string
   className?: string
   designatedTimestamp?: string
   expanded?: boolean
+  showInSelection?: boolean
   onExpandCollapse: () => void | Promise<void>
   onOpenDetailsDrawer?: () => void
   navigateInTree: (options: TreeNavigationOptions) => void
@@ -413,6 +410,7 @@ export const ColumnIcon = ({
 }
 
 const Row = ({
+  objectId,
   className,
   designatedTimestamp,
   expanded,
@@ -421,6 +419,7 @@ const Row = ({
   partitionBy,
   walEnabled,
   onExpandCollapse,
+  showInSelection = false,
   onOpenDetailsDrawer,
   navigateInTree,
   "data-hook": dataHook,
@@ -430,6 +429,7 @@ const Row = ({
   value,
   id,
   index,
+  level,
 }: Props) => {
   const theme = useTheme()
   const {
@@ -449,12 +449,6 @@ const Row = ({
     ["folder", "table", "matview", "view", "liveview"].includes(kind) ||
     (kind === "column" && type === "SYMBOL")
   const isTableKind = isTableNodeKind(kind)
-  const isRootFolder = [
-    MATVIEWS_GROUP_KEY,
-    TABLES_GROUP_KEY,
-    VIEWS_GROUP_KEY,
-    LIVEVIEWS_GROUP_KEY,
-  ].includes(id ?? "")
   const matchesSearch =
     ["column", "table", "matview", "view", "liveview"].includes(kind) &&
     query &&
@@ -474,11 +468,11 @@ const Row = ({
   }
 
   const handleClick = () => {
-    if (isTableKind && selectOpen && handleSelectToggle) {
-      handleSelectToggle({ name, type: kind })
+    if (isTableKind && selectOpen && objectId !== undefined) {
+      handleSelectToggle({ id: objectId, name, type: kind })
     }
 
-    if ((!selectOpen || isRootFolder) && focusedIndex !== index) {
+    if ((!selectOpen || showInSelection) && focusedIndex !== index) {
       setFocusedIndex(index)
     }
   }
@@ -510,14 +504,14 @@ const Row = ({
     }
   }, [focusedIndex])
 
-  if (selectOpen && !isTableKind && !isRootFolder) {
+  if (selectOpen && !isTableKind && !showInSelection) {
     return null
   }
 
   return (
     <Wrapper
       $viewDetailsButton={!!onOpenDetailsDrawer}
-      $level={id ? id.split(":").length - 2 : 0}
+      $level={level}
       $selectOpen={selectOpen}
       $focused={focusedIndex === index}
       $isPulsing={isPulsing}

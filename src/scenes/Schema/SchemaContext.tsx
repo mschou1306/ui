@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useMemo } from "react"
 import type { TableKind } from "../../utils/questdb/types"
 
-export type SelectedTable = { name: string; type: TableKind }
+export type SelectedTable = { id: number; name: string; type: TableKind }
 
 export const SchemaContext = createContext<{
   query: string
@@ -51,14 +51,15 @@ export const SchemaProvider: React.FC<{ children: React.ReactNode }> = ({
     [selectedTables],
   )
 
-  const handleSelectToggle = ({ name, type }: SelectedTable) => {
+  const handleSelectToggle = (table: SelectedTable) => {
+    const { name, type } = table
     const key = `${name}-${type}`
     if (selectedTablesMap.has(key)) {
       setSelectedTables(
         selectedTables.filter((t) => `${t.name}-${t.type}` !== key),
       )
     } else {
-      setSelectedTables([...selectedTables, { name, type }])
+      setSelectedTables([...selectedTables, table])
     }
   }
 

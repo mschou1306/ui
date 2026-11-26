@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import React from "react"
 import {
   writeClipboard,
   all,
@@ -11,10 +12,18 @@ import {
   schemaServer,
   tableTitle,
 } from "./test/schemaHarness"
+import Schema from "./index"
 import { table } from "./TableDetailsDrawer/test/catalogFixtures"
+import { setSectionExpanded, TABLES_GROUP_KEY } from "./localStorageUtils"
+import {
+  createGroupsServer,
+  GroupedSchema,
+  type GroupsServer,
+} from "./test/groupsServer"
+import { getGroupKey } from "./schemaGroups"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, it, expect } from "vitest"
+import { describe, it, expect, vi } from "vitest"
 
 const filter = () =>
   document.querySelector<HTMLInputElement>('input[name="table_filter"]')!
@@ -117,6 +126,371 @@ describe("schema filtering and selection", () => {
     )
     expect(get("schema-select-button")).toBeInTheDocument()
     await waitFor(() => expect(writeClipboard).toHaveBeenCalledOnce())
+  })
+})
+
+const mountGrouped = async (
+  server: ReturnType<typeof schemaServer>,
+  seed: (groups: GroupsServer) => void = () => undefined,
+) => {
+  const groups = createGroupsServer(server)
+  seed(groups)
+  await mountSchema(<GroupedSchema groups={groups} />)
+  return groups
+}
+
+describe("schema groups", () => {
+  it("leaves grouping controls hidden on unsupported servers", async () => {
+    schemaServer()
+    await mountSchema()
+    expect(query("schema-manage-table-groups-button")).not.toBeInTheDocument()
+    fireEvent.contextMenu(tableTitle("btc_trades"))
+    expect(query("table-context-menu-move-to-group")).not.toBeInTheDocument()
+  })
+
+  it("shows shared groups but hides editing controls when read-only", async () => {
+    const server = schemaServer()
+    const groups = createGroupsServer(server)
+    groups.seed("table", ["Analytics"], { btc_trades: "Analytics" })
+    await mountSchema(
+      <Schema
+        open
+        sharedGroups={{
+          status: "readonly",
+          sections: groups.sections,
+          refresh: () => undefined,
+        }}
+      />,
+    )
+
+    await userEvent.dblClick(screen.getByText("Analytics (1)"))
+    expect(query("schema-manage-table-groups-button")).not.toBeInTheDocument()
+    fireEvent.contextMenu(tableTitle("btc_trades"))
+    expect(query("table-context-menu-move-to-group")).not.toBeInTheDocument()
+  })
+
+  it("keeps Schema usable when the shared layout cannot be refreshed", async () => {
+    const server = schemaServer()
+    const groups = createGroupsServer(server)
+    groups.seed("table", ["Analytics"], { btc_trades: "Analytics" })
+    const refresh = vi.fn()
+    await mountSchema(
+      <Schema
+        open
+        sharedGroups={{
+          status: "unavailable",
+          error: "Could not load schema groups.",
+          sections: groups.sections,
+          refresh,
+        }}
+      />,
+    )
+
+    expect(
+      screen.getByText("Could not load schema groups."),
+    ).toBeInTheDocument()
+    expect(screen.getByText("Analytics (1)")).toBeInTheDocument()
+    expect(query("schema-manage-table-groups-button")).not.toBeInTheDocument()
+    expect(refresh).toHaveBeenCalled()
+  })
+
+  it("reports a rejected stale write without closing the dialog", async () => {
+    schemaServer()
+    const apply = vi.fn<[], Promise<"conflict">>().mockResolvedValue("conflict")
+    await mountSchema(
+      <Schema
+        open
+        sharedGroups={{
+          status: "editable",
+          sections: {},
+          refresh: () => undefined,
+          version: "older-version",
+          apply,
+        }}
+      />,
+    )
+
+    await userEvent.click(get("schema-manage-table-groups-button"))
+    await userEvent.click(screen.getByRole("button", { name: "Live views" }))
+    await userEvent.type(get("table-group-name-input"), "Analytics")
+    await userEvent.click(get("table-group-create-button"))
+
+    expect(apply).toHaveBeenCalledWith("older-version", {
+      kind: "liveview",
+      type: "create",
+      name: "Analytics",
+    })
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Your edit was not saved.",
+    )
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
+  it("shows shared groups in the Views section", async () => {
+    const server = schemaServer()
+    await mountGrouped(server, (groups) =>
+      groups.seed("view", ["Analytics"], { btc_trades_view: "Analytics" }),
+    )
+
+    await expand("views")
+
+    await userEvent.dblClick(screen.getByText("Analytics (1)"))
+    expect(screen.getByText("btc_trades_view")).toBeInTheDocument()
+  })
+
+  it("expands grouped tables and navigates back to their group", async () => {
+    const server = schemaServer()
+    server.tables = server.tables.filter((row) => row.table_type === "T")
+    server.tables.push(table("group"))
+    await mountGrouped(server, (groups) =>
+      groups.seed("table", ["Analytics"], { btc_trades: "Analytics" }),
+    )
+
+    await userEvent.dblClick(screen.getByText("Analytics (1)"))
+    await userEvent.dblClick(tableTitle("btc_trades"))
+    await userEvent.dblClick(screen.getByText("Columns"))
+
+    expect(get("schema-column-title")).toBeInTheDocument()
+
+    await userEvent.click(tableTitle("btc_trades"))
+    await key("ArrowLeft")
+    await key("ArrowLeft")
+
+    expect(rowContaining("Analytics (1)")).toHaveFocus()
+  })
+
+  it("lets a group collapse during search without changing its personal expansion", async () => {
+    const server = schemaServer()
+    server.tables = server.tables.filter((row) => row.table_type === "T")
+    const groups = createGroupsServer(server)
+    groups.seed("table", ["Analytics"], { btc_trades: "Analytics" })
+    const groupKey = getGroupKey(
+      TABLES_GROUP_KEY,
+      groups.sections.table.groups[0].id,
+    )
+    setSectionExpanded(groupKey, true)
+    await mountSchema(<GroupedSchema groups={groups} />)
+    await userEvent.type(filter(), "btc_trades")
+
+    await waitFor(() =>
+      expect(rowContaining("Analytics (1)")).toHaveAttribute(
+        "data-expanded",
+        "true",
+      ),
+    )
+    await userEvent.dblClick(screen.getByText("Analytics (1)"))
+    await waitFor(() =>
+      expect(rowContaining("Analytics (1)")).toHaveAttribute(
+        "data-expanded",
+        "false",
+      ),
+    )
+    await userEvent.clear(filter())
+    await waitFor(() =>
+      expect(rowContaining("Analytics (1)")).toHaveAttribute(
+        "data-expanded",
+        "true",
+      ),
+    )
+  })
+
+  it("creates a group, batch-moves regular tables, and persists the assignments", async () => {
+    const server = schemaServer()
+    server.tables = server.tables.filter((row) => row.table_type === "T")
+    server.tables.push(table("group-analytics"))
+    const groups = await mountGrouped(server)
+
+    await userEvent.click(get("schema-manage-table-groups-button"))
+    await userEvent.type(get("table-group-name-input"), "Analytics")
+    await userEvent.click(get("table-group-create-button"))
+    expect(groups.layout("table").groups).toContain("Analytics")
+    await userEvent.click(screen.getByRole("button", { name: "Done" }))
+
+    await userEvent.click(get("schema-select-button"))
+    await userEvent.click(tableTitle("btc_trades"))
+    await userEvent.click(tableTitle("chicago_weather_stations"))
+    await userEvent.click(get("schema-move-selected-to-group-button"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Move to Analytics" }),
+    )
+
+    await userEvent.dblClick(screen.getByText("Analytics (2)"))
+    const groupKey = getGroupKey(
+      TABLES_GROUP_KEY,
+      groups.sections.table.groups[0].id,
+    )
+    expect(rowContaining("btc_trades").getAttribute("data-id")).toContain(
+      `${groupKey}:`,
+    )
+    expect(tableTitle("chicago_weather_stations")).toBeInTheDocument()
+    const rowIds = all("schema-row").map((row) => row.getAttribute("data-id"))
+    expect(rowIds.indexOf(`${TABLES_GROUP_KEY}:ecommerce_stats`)).toBeLessThan(
+      rowIds.indexOf(groupKey),
+    )
+    expect(rowContaining("group-analytics").getAttribute("data-id")).toBe(
+      `${TABLES_GROUP_KEY}:group-analytics`,
+    )
+    expect(rowContaining("Analytics (2)").getAttribute("data-id")).toBe(
+      groupKey,
+    )
+    expect(screen.queryByText(/Ungrouped \(/)).not.toBeInTheDocument()
+    expect(query("schema-select-button")).toBeInTheDocument()
+    expect(groups.layout("table")).toMatchObject({
+      members: {
+        btc_trades: "Analytics",
+        chicago_weather_stations: "Analytics",
+      },
+    })
+    expect(server.queries.some((sql) => sql.startsWith("SHOW CREATE"))).toBe(
+      false,
+    )
+  })
+
+  it("returns an object to the section rows when removed from a group", async () => {
+    const server = schemaServer()
+    const groups = await mountGrouped(server, (groups) =>
+      groups.seed("table", ["Analytics"], { btc_trades: "Analytics" }),
+    )
+    await userEvent.dblClick(screen.getByText("Analytics (1)"))
+
+    fireEvent.contextMenu(tableTitle("btc_trades"))
+    await userEvent.click(get("table-context-menu-move-to-group"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove from group" }),
+    )
+
+    const rowIds = all("schema-row").map((row) => row.getAttribute("data-id"))
+    const objectIndex = rowIds.indexOf(`${TABLES_GROUP_KEY}:btc_trades`)
+    expect(objectIndex).toBeGreaterThanOrEqual(0)
+    expect(objectIndex).toBeLessThan(
+      rowIds.indexOf(
+        getGroupKey(TABLES_GROUP_KEY, groups.sections.table.groups[0].id),
+      ),
+    )
+    expect(screen.queryByText(/^Ungrouped\b/)).not.toBeInTheDocument()
+  })
+
+  it("disables group moves for mixed kinds but permits a view-only selection", async () => {
+    const server = schemaServer()
+    await mountGrouped(server)
+
+    await userEvent.click(get("schema-select-button"))
+    await userEvent.click(tableTitle("btc_trades"))
+    await expand("materialized-views")
+    await userEvent.click(get("schema-matview-title"))
+
+    expect(get("schema-move-selected-to-group-button")).toBeDisabled()
+    await userEvent.click(tableTitle("btc_trades"))
+    expect(get("schema-move-selected-to-group-button")).toBeEnabled()
+  })
+
+  it("hides expanded grouped table columns in selection mode", async () => {
+    const server = schemaServer()
+    server.tables = server.tables.filter((row) => row.table_type === "T")
+    const groups = createGroupsServer(server)
+    groups.seed("table", ["Analytics"], { btc_trades: "Analytics" })
+    const groupKey = getGroupKey(
+      TABLES_GROUP_KEY,
+      groups.sections.table.groups[0].id,
+    )
+    const tableKey = `${groupKey}:btc_trades`
+    setSectionExpanded(groupKey, true)
+    setSectionExpanded(tableKey, true)
+    setSectionExpanded(`${tableKey}:columns`, true)
+    await mountSchema(<GroupedSchema groups={groups} />)
+
+    await waitFor(() => expect(get("schema-column-title")).toBeInTheDocument())
+    await userEvent.click(get("schema-select-button"))
+
+    expect(query("schema-column-title")).not.toBeInTheDocument()
+  })
+
+  it("moves one regular table from its context menu", async () => {
+    const server = schemaServer()
+    server.tables = server.tables.filter((row) => row.table_type === "T")
+    const groups = await mountGrouped(server, (seeded) =>
+      seeded.seed("table", ["Analytics"]),
+    )
+
+    fireEvent.contextMenu(tableTitle("btc_trades"))
+    await userEvent.click(get("table-context-menu-move-to-group"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Move to Analytics" }),
+    )
+
+    expect(groups.layout("table").members).toEqual({
+      btc_trades: "Analytics",
+    })
+  })
+
+  it("does not restore expansion when a deleted group is recreated with the same name", async () => {
+    const server = schemaServer()
+    const groups = await mountGrouped(server, (groups) =>
+      groups.seed("table", ["Analytics"], { btc_trades: "Analytics" }),
+    )
+    await userEvent.dblClick(screen.getByText("Analytics (1)"))
+    const oldKey = rowContaining("Analytics (1)").getAttribute("data-id")!
+    expect(localStorage.getItem(oldKey)).toBe("true")
+
+    await userEvent.click(get("schema-manage-table-groups-button"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete group Analytics" }),
+    )
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete group", exact: true }),
+    )
+    expect(groups.layout("table").members).toEqual({})
+    await userEvent.type(get("table-group-name-input"), "Analytics")
+    await userEvent.click(get("table-group-create-button"))
+    await userEvent.click(screen.getByRole("button", { name: "Done" }))
+    fireEvent.contextMenu(tableTitle("btc_trades"))
+    await userEvent.click(get("table-context-menu-move-to-group"))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Move to Analytics" }),
+    )
+
+    expect(rowContaining("Analytics (1)")).toHaveAttribute(
+      "data-expanded",
+      "false",
+    )
+    expect(rowContaining("Analytics (1)")).not.toHaveAttribute(
+      "data-id",
+      oldKey,
+    )
+    expect(localStorage.getItem(oldKey)).toBe("true")
+  })
+
+  it("ignores saved expansion for a same-named group deleted and recreated by another client", async () => {
+    const server = schemaServer()
+    const groups = createGroupsServer(server)
+    groups.seed("table", ["Analytics"], { btc_trades: "Analytics" })
+    const oldGroup = groups.sections.table.groups[0]
+    const oldKey = getGroupKey(TABLES_GROUP_KEY, oldGroup.id)
+    setSectionExpanded(oldKey, true)
+    await groups.apply(groups.version, {
+      kind: "table",
+      type: "delete",
+      groupId: oldGroup.id,
+    })
+    await groups.apply(groups.version, {
+      kind: "table",
+      type: "create",
+      name: "Analytics",
+    })
+    await groups.apply(groups.version, {
+      kind: "table",
+      type: "move",
+      objectIds: [Number(server.tables[0].id)],
+      groupId: groups.sections.table.groups[0].id,
+    })
+
+    await mountSchema(<GroupedSchema groups={groups} />)
+
+    expect(rowContaining("Analytics (1)")).toHaveAttribute(
+      "data-expanded",
+      "false",
+    )
+    expect(localStorage.getItem(oldKey)).toBe("true")
   })
 })
 

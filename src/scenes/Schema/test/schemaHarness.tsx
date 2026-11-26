@@ -205,7 +205,7 @@ export const schemaServer = () => {
   )
   return server
 }
-export const mountSchema = async () => {
+export const mountSchema = async (schema = <Schema open />) => {
   await Promise.all([
     db.ai_conversations.clear(),
     db.ai_conversation_messages.clear(),
@@ -216,9 +216,7 @@ export const mountSchema = async () => {
         <Provider store={createStore(rootReducer)}>
           <LocalStorageProvider>
             <AIConversationProvider>
-              <AIStatusProvider>
-                <Schema open />
-              </AIStatusProvider>
+              <AIStatusProvider>{schema}</AIStatusProvider>
             </AIConversationProvider>
           </LocalStorageProvider>
         </Provider>

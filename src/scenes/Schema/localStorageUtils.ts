@@ -24,8 +24,8 @@ export const setItemToStorage = (key: string, value: boolean): string[] => {
   try {
     localStorage.setItem(key, value ? "true" : "false")
     if (!value) {
-      const modifiedKeys = Object.keys(localStorage).filter(
-        (k) => k.startsWith(key) && k !== key,
+      const modifiedKeys = Object.keys(localStorage).filter((k) =>
+        k.startsWith(`${key}:`),
       )
 
       modifiedKeys.forEach((k) => localStorage.removeItem(k))

@@ -80,11 +80,14 @@ import {
   isAuthFailure,
   isAuthRefreshUnavailable,
 } from "../../modules/OAuth2/session"
+import { ManageGroupsDialog, MoveToGroupDialog } from "./GroupsDialog"
+import type { SharedSchemaGroups } from "./schemaGroups"
 
 type Props = Readonly<{
   hideMenu?: boolean
   style?: CSSProperties
   open?: boolean
+  sharedGroups?: SharedSchemaGroups
 }>
 
 const loadingStyles = css`
@@ -145,6 +148,7 @@ const reducer = (s: State, n: Partial<State>) => ({ ...s, ...n })
 
 const Schema = ({
   innerRef,
+  sharedGroups,
   ...rest
 }: Props & { innerRef: Ref<HTMLDivElement> }) => {
   const [state, dispatchState] = useReducer(reducer, initialState)
@@ -165,6 +169,18 @@ const Schema = ({
   const { addBuffer } = useEditor()
   const { selectOpen, setSelectOpen, selectedTables, setSelectedTables } =
     useSchema()
+  const [groupDialog, setGroupDialog] = useState<
+    | { mode: "manage"; kind: QuestDB.TableKind }
+    | { mode: "move"; kind: QuestDB.TableKind; objectIds: number[] }
+    | null
+  >(null)
+  const editableGroups =
+    sharedGroups?.status === "editable" ? sharedGroups : undefined
+
+  // Reload the shared layout whenever the catalog reloads
+  useEffect(() => {
+    sharedGroups?.refresh()
+  }, [tables])
 
   // A failed SSO renewal publishes no MSG_CONNECTION_ERROR, because the
   // connection is fine. Record it like one, so the panel explains why it is
@@ -389,19 +405,19 @@ const Schema = ({
     // Default to 'T' (table) for backward compatibility with older servers
     const regularTables = tables
       .filter((t) => (t.table_type ?? "T") === "T")
-      .map((t) => ({ name: t.table_name, type: "table" as const }))
+      .map((t) => ({ id: t.id, name: t.table_name, type: "table" as const }))
 
     const matViews = tables
       .filter((t) => t.table_type === "M")
-      .map((t) => ({ name: t.table_name, type: "matview" as const }))
+      .map((t) => ({ id: t.id, name: t.table_name, type: "matview" as const }))
 
     const liveViewsList = tables
       .filter((t) => t.table_type === "L")
-      .map((t) => ({ name: t.table_name, type: "liveview" as const }))
+      .map((t) => ({ id: t.id, name: t.table_name, type: "liveview" as const }))
 
     const viewsList = tables
       .filter((t) => t.table_type === "V")
-      .map((t) => ({ name: t.table_name, type: "view" as const }))
+      .map((t) => ({ id: t.id, name: t.table_name, type: "view" as const }))
 
     return [...regularTables, ...matViews, ...liveViewsList, ...viewsList]
   }, [tables])
@@ -410,6 +426,10 @@ const Schema = ({
     () => tables?.filter((t) => t.table_suspended).length ?? 0,
     [tables],
   )
+  const selectedKind = selectedTables[0]?.type
+  const canMoveSelectedTables =
+    selectedKind !== undefined &&
+    selectedTables.every((table) => table.type === selectedKind)
 
   useEffect(() => {
     if (suspendedTablesCount === 0 && filterSuspendedOnly) {
@@ -450,6 +470,31 @@ const Schema = ({
                       onClick={copySchemasToClipboard}
                     >
                       <FileCopy size="18px" />
+                    </Button>
+                  </Tooltip>
+                )}
+
+                {selectOpen && editableGroups && (
+                  <Tooltip
+                    delay={350}
+                    placement="bottom"
+                    content="Move selected objects to a group"
+                  >
+                    <Button
+                      aria-label="Move selected objects to a group"
+                      variant="ghost"
+                      data-hook="schema-move-selected-to-group-button"
+                      disabled={!canMoveSelectedTables}
+                      onClick={() =>
+                        selectedKind &&
+                        setGroupDialog({
+                          mode: "move",
+                          kind: selectedKind,
+                          objectIds: selectedTables.map((table) => table.id),
+                        })
+                      }
+                    >
+                      Move to group
                     </Button>
                   </Tooltip>
                 )}
@@ -501,6 +546,25 @@ const Schema = ({
                       }}
                     >
                       <Close size="18px" />
+                    </Button>
+                  </Tooltip>
+                )}
+
+                {!selectOpen && editableGroups && (
+                  <Tooltip
+                    delay={350}
+                    placement="bottom"
+                    content="Manage schema groups"
+                  >
+                    <Button
+                      aria-label="Manage schema groups"
+                      variant="ghost"
+                      data-hook="schema-manage-table-groups-button"
+                      onClick={() =>
+                        setGroupDialog({ mode: "manage", kind: "table" })
+                      }
+                    >
+                      Groups
                     </Button>
                   </Tooltip>
                 )}
@@ -569,6 +633,9 @@ const Schema = ({
       />
 
       <Content _loading={state.view === View.loading}>
+        {sharedGroups?.status === "unavailable" && (
+          <div role="alert">{sharedGroups.error}</div>
+        )}
         <VirtualTables
           tables={tables ?? []}
           materializedViews={materializedViews}
@@ -577,8 +644,42 @@ const Schema = ({
           filterSuspendedOnly={filterSuspendedOnly}
           state={state}
           loadingError={loadingError}
+          groups={sharedGroups?.sections}
+          onMoveToGroup={
+            editableGroups
+              ? (kind, id) => {
+                  setGroupDialog({ mode: "move", kind, objectIds: [id] })
+                }
+              : undefined
+          }
         />
       </Content>
+      {editableGroups && groupDialog?.mode === "manage" && (
+        <ManageGroupsDialog
+          groups={editableGroups.sections[groupDialog.kind]?.groups ?? []}
+          kind={groupDialog.kind}
+          onKindChange={(kind) => setGroupDialog({ mode: "manage", kind })}
+          onClose={() => setGroupDialog(null)}
+          onApply={(operation) =>
+            editableGroups.apply(editableGroups.version, operation)
+          }
+        />
+      )}
+      {editableGroups && groupDialog?.mode === "move" && (
+        <MoveToGroupDialog
+          groups={editableGroups.sections[groupDialog.kind]?.groups ?? []}
+          kind={groupDialog.kind}
+          objectIds={groupDialog.objectIds}
+          onClose={() => setGroupDialog(null)}
+          onMoved={() => {
+            setGroupDialog(null)
+            setSelectOpen(false)
+          }}
+          onApply={(operation) =>
+            editableGroups.apply(editableGroups.version, operation)
+          }
+        />
+      )}
     </Wrapper>
   )
 }

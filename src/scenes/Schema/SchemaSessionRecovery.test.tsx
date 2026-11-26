@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import React from "react"
 import { ThemeProvider } from "styled-components"
 import { act, create, ReactTestRenderer } from "react-test-renderer"
@@ -103,6 +104,10 @@ vi.mock("../../modules/ConsoleEventTracker/events", () => ({
 }))
 vi.mock("./Toolbar/toolbar", () => ({ Toolbar: () => null }))
 vi.mock("./checkbox", () => ({ Checkbox: () => null }))
+vi.mock("./GroupsDialog", () => ({
+  ManageGroupsDialog: () => null,
+  MoveToGroupDialog: () => null,
+}))
 vi.mock("./SchemaContext", () => ({
   SchemaProvider: ({ children }: React.PropsWithChildren<unknown>) => (
     <>{children}</>
@@ -158,6 +163,7 @@ const connectionOk = async () => {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   mocks.handlers.clear()
   mocks.quest.showMaterializedViews.mockResolvedValue({ type: "dql", data: [] })
 })

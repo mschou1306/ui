@@ -15,7 +15,6 @@ export const createSymbolDetailsNodes = (
       id: `${parentId}:indexed`,
       kind: "detail",
       name: "Indexed",
-      parent: parentId,
       value: details.indexed ? "Yes" : "No",
       children: [],
     },
@@ -23,7 +22,6 @@ export const createSymbolDetailsNodes = (
       id: `${parentId}:symbolCapacity`,
       kind: "detail",
       name: "Symbol capacity",
-      parent: parentId,
       value: details.symbolCapacity.toString(),
       children: [],
     },
@@ -31,7 +29,6 @@ export const createSymbolDetailsNodes = (
       id: `${parentId}:symbolCached`,
       kind: "detail",
       name: "Cached",
-      parent: parentId,
       value: details.symbolCached ? "Yes" : "No",
       children: [],
     },
@@ -47,7 +44,6 @@ export const createSymbolDetailsPlaceholderNodes = (
       kind: "detail",
       name: "Indexed",
       isLoading: true,
-      parent: parentId,
       value: "Loading...",
       children: [],
     },
@@ -56,7 +52,6 @@ export const createSymbolDetailsPlaceholderNodes = (
       kind: "detail",
       name: "Symbol capacity",
       isLoading: true,
-      parent: parentId,
       value: "Loading...",
       children: [],
     },
@@ -65,7 +60,6 @@ export const createSymbolDetailsPlaceholderNodes = (
       kind: "detail",
       name: "Cached",
       isLoading: true,
-      parent: parentId,
       value: "Loading...",
       children: [],
     },
@@ -86,7 +80,6 @@ const createColumnNodes = (
       kind: "column",
       table,
       name: column.column_name,
-      parent: parentId,
       isExpanded,
       designatedTimestamp: table.designatedTimestamp,
       type: column.data_type,
@@ -109,7 +102,6 @@ const createStorageDetailsNodes = (
     id: `${parentId}:partitionBy`,
     kind: "detail",
     name: "Partitioning",
-    parent: parentId,
     value:
       table.partitionBy && table.partitionBy !== "NONE"
         ? `By ${table.partitionBy.toLowerCase()}`
@@ -120,7 +112,6 @@ const createStorageDetailsNodes = (
     id: `${parentId}:walEnabled`,
     kind: "detail",
     name: "WAL",
-    parent: parentId,
     value: table.walEnabled ? "Enabled" : "Disabled",
     children: [],
   }
@@ -162,7 +153,6 @@ export const createTableNode = (
     matViewData,
     viewData,
     liveViewData,
-    parent: parentId,
     isExpanded: getSectionExpanded(tableId),
     partitionBy: table.partitionBy,
     walEnabled: table.walEnabled,
@@ -173,7 +163,6 @@ export const createTableNode = (
         kind: "folder",
         name: "Columns",
         table,
-        parent: tableId,
         isExpanded: getSectionExpanded(columnsId),
         children: createColumnNodes(table, columnsId, tableColumns),
       },
@@ -184,7 +173,6 @@ export const createTableNode = (
               id: storageDetailsId,
               kind: "folder" as const,
               name: "Storage details",
-              parent: tableId,
               isExpanded: getSectionExpanded(storageDetailsId),
               children: createStorageDetailsNodes(
                 table,
@@ -204,14 +192,12 @@ export const createTableNode = (
       id: baseTablesId,
       kind: "folder",
       name: "Base tables",
-      parent: tableId,
       isExpanded: getSectionExpanded(baseTablesId),
       children: [
         {
           id: `${baseTablesId}:${baseTableName}`,
           kind: "detail",
           name: baseTableName,
-          parent: baseTablesId,
           children: [],
         },
       ],
@@ -225,7 +211,7 @@ export const getNodeFromSchemaTree = (
   schemaTree: SchemaTree,
   id: string,
 ): { node: TreeNode; parent: SchemaTree | TreeNode } | undefined => {
-  const [sectionPart1, sectionPart2, sectionPart3, ...segments] = id.split(":")
+  const [sectionPart1, sectionPart2, sectionPart3] = id.split(":")
   const section = `${sectionPart1}:${sectionPart2}:${sectionPart3}`
   let currentNode = schemaTree[section]
 
@@ -233,12 +219,18 @@ export const getNodeFromSchemaTree = (
     return undefined
   }
 
-  let currentId = section
   let parent: SchemaTree | TreeNode = schemaTree
 
-  for (const segment of segments) {
-    currentId = `${currentId}:${segment}`
-    const child = currentNode?.children?.find((child) => child.id === currentId)
+  while (currentNode.id !== id) {
+    let child: TreeNode | undefined
+    for (const candidate of currentNode.children) {
+      if (
+        (id === candidate.id || id.startsWith(`${candidate.id}:`)) &&
+        (!child || candidate.id.length > child.id.length)
+      ) {
+        child = candidate
+      }
+    }
     if (!child) {
       return undefined
     }
@@ -278,17 +270,20 @@ export const findRowIndexById = (
   flattenedItems: FlattenedTreeItem[],
   id: string,
 ) => {
-  return flattenedItems.findIndex((item) => item.id === id)
+  return flattenedItems.findIndex(({ node }) => node.id === id)
 }
 
-export const flattenTree = (node: TreeNode): FlattenedTreeItem[] => {
-  const result: FlattenedTreeItem[] = [node]
-
+export const flattenTree = (
+  node: TreeNode,
+  items: FlattenedTreeItem[],
+  level = 1,
+  parentIndex: number | null = null,
+) => {
+  const index = items.length
+  items.push({ node, level, parentIndex })
   if (node.isExpanded) {
-    node.children.forEach((child) => {
-      result.push(...flattenTree(child))
-    })
+    for (const child of node.children) {
+      flattenTree(child, items, level + 1, index)
+    }
   }
-
-  return result
 }
