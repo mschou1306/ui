@@ -506,13 +506,17 @@ const Schema = ({
             {tables && (
               <Box align="center" gap="0.2rem">
                 {selectOpen && !editableGroups && (
-                  <Tooltip delay={350} content="Copy schemas to clipboard">
+                  <Tooltip
+                    delay={350}
+                    placement="bottom"
+                    content="Copy schemas to clipboard"
+                  >
                     <Button
-                      variant="ghost"
                       aria-label="Copy schemas to clipboard"
+                      variant="ghost"
                       data-hook="schema-copy-to-clipboard-button"
                       disabled={selectedTables.length === 0}
-                      onClick={() => void copySchemasToClipboard()}
+                      onClick={copySchemasToClipboard}
                     >
                       <FileCopy size="18px" aria-hidden="true" />
                     </Button>
@@ -589,7 +593,7 @@ const Schema = ({
                   <Tooltip
                     delay={350}
                     placement="bottom"
-                    content={<>{allSelected ? "Deselect" : "Select"} all</>}
+                    content={allSelected ? "Deselect all" : "Select all"}
                   >
                     <Button
                       variant="ghost"
@@ -727,12 +731,10 @@ const Schema = ({
   )
 }
 
-const SchemaWithRefAndProvider = (props: Props, ref: Ref<HTMLDivElement>) => {
-  return (
-    <SchemaProvider>
-      <Schema {...props} innerRef={ref} />
-    </SchemaProvider>
-  )
-}
+const SchemaWithRefAndProvider = (props: Props, ref: Ref<HTMLDivElement>) => (
+  <SchemaProvider>
+    <Schema {...props} innerRef={ref} />
+  </SchemaProvider>
+)
 
 export default forwardRef(SchemaWithRefAndProvider)

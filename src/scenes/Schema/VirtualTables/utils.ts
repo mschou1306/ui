@@ -3,8 +3,8 @@ import type {
   InformationSchemaColumn,
   SymbolColumnDetails,
 } from "../../../utils/questdb/types"
-import type { TreeNode, SchemaTree, FlattenedTreeItem } from "."
-import type * as QuestDB from "../../../utils/questdb"
+import { TreeNode, SchemaTree, FlattenedTreeItem } from "."
+import * as QuestDB from "../../../utils/questdb"
 
 export const createSymbolDetailsNodes = (
   details: SymbolColumnDetails,

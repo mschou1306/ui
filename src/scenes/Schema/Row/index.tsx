@@ -37,7 +37,7 @@ import {
   Type as CharIcon,
   Tag,
 } from "../../../components/icons"
-import type * as QuestDB from "../../../utils/questdb"
+import * as QuestDB from "../../../utils/questdb"
 import Highlighter from "react-highlight-words"
 import { TableIcon } from "../table-icon"
 import {
@@ -59,7 +59,7 @@ import {
   isTimestamp,
   mapColumnTypeToUI,
 } from "../../Import/ImportCSVFiles/utils"
-import type { TreeNavigationOptions } from "../VirtualTables"
+import { TreeNavigationOptions } from "../VirtualTables"
 import {
   CaretRightIcon,
   ClockIcon,
