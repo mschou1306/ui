@@ -1,40 +1,59 @@
-import type { TableKind } from "../../utils/questdb/types"
-
-export const groupKinds: TableKind[] = ["table", "matview", "view", "liveview"]
-
-export type SchemaGroup = { id: string; name: string }
-
-export type GroupOperation = { kind: TableKind } & (
-  | { type: "create"; name: string }
-  | { type: "delete"; groupId: string }
-  | { type: "move"; objectIds: number[]; groupId: string | null }
-)
-
-export type GroupSection = {
-  groups: SchemaGroup[]
-  assignments: Record<number, string>
-}
+import type {
+  GroupOperation,
+  GroupSection,
+  SchemaGroup,
+  SchemaGroupsSnapshot,
+} from "../../utils/questdb/types"
 
 export type SharedSchemaGroups = {
-  sections: Partial<Record<TableKind, GroupSection>>
-  // The adapter owns reads and keeps snapshots scoped to the current session.
+  sections: SchemaGroupsSnapshot["sections"]
   refresh: () => void
 } & (
+  | { status: "loading" }
   | { status: "readonly" }
   | { status: "unavailable"; error: string }
   | {
       status: "editable"
-      version: string
-      // Publish the updated snapshot on success and refresh it on conflict.
-      apply: (
-        version: string,
-        operation: GroupOperation,
-      ) => Promise<"saved" | "conflict">
+      apply: (operation: GroupOperation) => Promise<"saved" | "conflict">
     }
 )
 
+// Keep in sync with the API's SchemaGroupsRequest.MAX_MOVE_SIZE.
+export const MAX_GROUP_MOVE_OBJECTS = 1024
+
+export const getMoveLimitError = (objectCount: number) =>
+  objectCount > MAX_GROUP_MOVE_OBJECTS
+    ? `Move no more than ${MAX_GROUP_MOVE_OBJECTS} objects at a time.`
+    : undefined
+
 export const getGroupKey = (sectionKey: string, groupId: string) =>
   `${sectionKey}:group:${encodeURIComponent(groupId)}`
+
+export const getMoveTargets = (
+  section: GroupSection | undefined,
+  ids: number[],
+) => {
+  if (!section || ids.length === 0) {
+    return { destinations: [], groupedIds: [] }
+  }
+
+  let commonGroupId: string | undefined = section.assignments[ids[0]]
+  const groupedIds: number[] = []
+
+  for (const objectId of ids) {
+    const groupId = section.assignments[objectId]
+    if (groupId !== commonGroupId) commonGroupId = undefined
+    if (groupId !== undefined) groupedIds.push(objectId)
+  }
+
+  return {
+    destinations:
+      commonGroupId === undefined
+        ? section.groups
+        : section.groups.filter(({ id }) => id !== commonGroupId),
+    groupedIds,
+  }
+}
 
 export const validateGroupName = (groups: SchemaGroup[], name: string) => {
   const groupName = name.trim()

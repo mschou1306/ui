@@ -127,6 +127,8 @@ export const schemaServer = () => {
     ] as Record<string, unknown>[],
     queries: [] as string[],
     resumed: false,
+    schemaGroups: (_init?: RequestInit): Response | Promise<Response> =>
+      new Response(null, { status: 404 }),
   }
   server.columns = server.tables.flatMap((row) => [
     {
@@ -144,11 +146,14 @@ export const schemaServer = () => {
   ])
   vi.stubGlobal(
     "fetch",
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
         input instanceof Request ? input.url : String(input),
         "http://localhost",
       )
+      if (url.pathname === "/schema-groups") {
+        return Promise.resolve(server.schemaGroups(init))
+      }
       const query = url.searchParams.get("query") ?? ""
       server.queries.push(query)
       if (query.startsWith("(show parameters)"))
@@ -205,7 +210,7 @@ export const schemaServer = () => {
   )
   return server
 }
-export const mountSchema = async (schema = <Schema open />) => {
+export const mountSchema = async () => {
   await Promise.all([
     db.ai_conversations.clear(),
     db.ai_conversation_messages.clear(),
@@ -216,7 +221,9 @@ export const mountSchema = async (schema = <Schema open />) => {
         <Provider store={createStore(rootReducer)}>
           <LocalStorageProvider>
             <AIConversationProvider>
-              <AIStatusProvider>{schema}</AIStatusProvider>
+              <AIStatusProvider>
+                <Schema open />
+              </AIStatusProvider>
             </AIConversationProvider>
           </LocalStorageProvider>
         </Provider>

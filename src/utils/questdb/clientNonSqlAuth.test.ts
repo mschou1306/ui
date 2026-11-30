@@ -35,6 +35,12 @@ const fetchRequests = [
     run: (client: Client) => client.checkCSVFile("probe.csv"),
   },
   {
+    name: "requestSchemaGroups",
+    url: "schema-groups",
+    body: { version: "1", editable: true, sections: {} },
+    run: (client: Client) => client.requestSchemaGroups(new AbortController()),
+  },
+  {
     name: "savePreferences",
     url: "settings?version=1",
     body: {},
@@ -217,6 +223,41 @@ describe("non-SQL refresh coordination", () => {
         )
       }
     },
+  )
+})
+
+it("sends a revisioned schema groups edit with the current credentials", async () => {
+  const fetchMock = vi.fn(() =>
+    Promise.resolve(
+      Response.json({ version: "2", editable: true, sections: {} }),
+    ),
+  )
+  vi.stubGlobal("fetch", fetchMock)
+  installToken("current", false)
+  const client = new Client()
+  const edit = {
+    version: "1",
+    kind: "table",
+    type: "create",
+    name: "Metrics",
+  } as const
+
+  await expect(
+    client.requestSchemaGroups(new AbortController(), edit),
+  ).resolves.toMatchObject({
+    version: "2",
+  })
+
+  expect(fetchMock).toHaveBeenCalledWith(
+    "schema-groups",
+    expect.objectContaining({
+      method: "POST",
+      headers: {
+        Authorization: "Bearer current-access",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(edit),
+    }),
   )
 })
 

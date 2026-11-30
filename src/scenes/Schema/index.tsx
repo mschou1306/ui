@@ -35,6 +35,7 @@ import React, {
   useMemo,
 } from "react"
 import { useDispatch } from "react-redux"
+import { DotsThreeVerticalIcon } from "@phosphor-icons/react"
 import styled, { css } from "styled-components"
 import {
   CheckboxCircle,
@@ -75,19 +76,20 @@ import { toast } from "../../components/Toast"
 import { trackEvent } from "../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../modules/ConsoleEventTracker/events"
 import { authSessionState } from "../../modules/OAuth2/authSessionState"
+import { useSchemaGroups } from "./useSchemaGroups"
 import {
   endedFor,
   isAuthFailure,
   isAuthRefreshUnavailable,
 } from "../../modules/OAuth2/session"
-import { ManageGroupsDialog, MoveToGroupDialog } from "./GroupsDialog"
-import type { SharedSchemaGroups } from "./schemaGroups"
+import { GroupEditDialog } from "./GroupsDialog"
+import { DropdownMenu } from "../../components/DropdownMenu"
+import { getMoveLimitError, getMoveTargets } from "./schemaGroups"
 
 type Props = Readonly<{
   hideMenu?: boolean
   style?: CSSProperties
   open?: boolean
-  sharedGroups?: SharedSchemaGroups
 }>
 
 const loadingStyles = css`
@@ -148,11 +150,11 @@ const reducer = (s: State, n: Partial<State>) => ({ ...s, ...n })
 
 const Schema = ({
   innerRef,
-  sharedGroups,
   ...rest
 }: Props & { innerRef: Ref<HTMLDivElement> }) => {
   const [state, dispatchState] = useReducer(reducer, initialState)
   const { quest } = useContext(QuestContext)
+  const sharedGroups = useSchemaGroups()
   const [loadingError, setLoadingError] = useState<ErrorResult | null>(null)
   const errorRef = useRef<ErrorResult | null>(null)
   const [tables, setTables] = useState<QuestDB.Table[]>()
@@ -169,17 +171,57 @@ const Schema = ({
   const { addBuffer } = useEditor()
   const { selectOpen, setSelectOpen, selectedTables, setSelectedTables } =
     useSchema()
-  const [groupDialog, setGroupDialog] = useState<
-    | { mode: "manage"; kind: QuestDB.TableKind }
-    | { mode: "move"; kind: QuestDB.TableKind; objectIds: number[] }
-    | null
-  >(null)
+  const [groupDialog, setGroupDialog] = useState<{
+    kind: QuestDB.TableKind
+    group?: QuestDB.SchemaGroup
+  } | null>(null)
+  const [groupError, setGroupError] = useState<string>()
+  const [groupWritePending, setGroupWritePending] = useState(false)
+  const openGroupDialog = (
+    kind: QuestDB.TableKind,
+    group?: QuestDB.SchemaGroup,
+  ) => {
+    setGroupError(undefined)
+    setGroupDialog({ kind, group })
+  }
   const editableGroups =
-    sharedGroups?.status === "editable" ? sharedGroups : undefined
+    sharedGroups.status === "editable" ? sharedGroups : undefined
+  const applyGroup = editableGroups?.apply
+  const moveGroup = async (
+    kind: QuestDB.TableKind,
+    objectIds: number[],
+    groupId: string | null,
+    bulk = false,
+  ) => {
+    if (!applyGroup || groupWritePending) return
+    const moveLimitError = getMoveLimitError(objectIds.length)
+    if (moveLimitError) {
+      setGroupError(moveLimitError)
+      return
+    }
+    setGroupWritePending(true)
+    setGroupError(undefined)
+    try {
+      if (
+        (await applyGroup({ kind, type: "move", objectIds, groupId })) ===
+        "conflict"
+      ) {
+        setGroupError("The group layout changed. Try your move again.")
+      } else if (bulk) {
+        setSelectOpen(false)
+      }
+    } catch (error) {
+      setGroupError(
+        error instanceof Error ? error.message : "Could not move objects.",
+      )
+    } finally {
+      setGroupWritePending(false)
+    }
+  }
 
   // Reload the shared layout whenever the catalog reloads
   useEffect(() => {
-    sharedGroups?.refresh()
+    if (tables) void sharedGroups.refresh()
   }, [tables])
 
   // A failed SSO renewal publishes no MSG_CONNECTION_ERROR, because the
@@ -399,37 +441,44 @@ const Schema = ({
     }
   }, [autoRefreshTables])
 
-  const allSelectableTables = useMemo<SelectedTable[]>(() => {
-    if (!tables) return []
+  const catalogByKind = useMemo(() => {
+    if (!selectOpen || !tables) return
 
-    // Default to 'T' (table) for backward compatibility with older servers
-    const regularTables = tables
-      .filter((t) => (t.table_type ?? "T") === "T")
-      .map((t) => ({ id: t.id, name: t.table_name, type: "table" as const }))
-
-    const matViews = tables
-      .filter((t) => t.table_type === "M")
-      .map((t) => ({ id: t.id, name: t.table_name, type: "matview" as const }))
-
-    const liveViewsList = tables
-      .filter((t) => t.table_type === "L")
-      .map((t) => ({ id: t.id, name: t.table_name, type: "liveview" as const }))
-
-    const viewsList = tables
-      .filter((t) => t.table_type === "V")
-      .map((t) => ({ id: t.id, name: t.table_name, type: "view" as const }))
-
-    return [...regularTables, ...matViews, ...liveViewsList, ...viewsList]
-  }, [tables])
+    const byKind = {
+      table: new Map<string, number>(),
+      matview: new Map<string, number>(),
+      liveview: new Map<string, number>(),
+      view: new Map<string, number>(),
+    }
+    for (const table of tables) {
+      byKind[QuestDB.getTableKind(table)].set(table.table_name, table.id)
+    }
+    return byKind
+  }, [selectOpen, tables])
+  const allSelected =
+    selectedTables.length === tables?.length &&
+    selectedTables.every(({ type, name }) => catalogByKind?.[type].has(name))
 
   const suspendedTablesCount = useMemo(
     () => tables?.filter((t) => t.table_suspended).length ?? 0,
     [tables],
   )
-  const selectedKind = selectedTables[0]?.type
-  const canMoveSelectedTables =
-    selectedKind !== undefined &&
-    selectedTables.every((table) => table.type === selectedKind)
+  const editableSections = editableGroups?.sections
+  const bulkMove = useMemo(() => {
+    const kind = selectedTables[0]?.type
+    if (!kind || !catalogByKind || groupWritePending) return
+    const section = editableSections?.[kind]
+    if (!section) return
+
+    const catalog = catalogByKind[kind]
+    const objectIds: number[] = []
+    for (const { name, type } of selectedTables) {
+      const id = catalog.get(name)
+      if (type !== kind || id === undefined) return
+      objectIds.push(id)
+    }
+    return { kind, objectIds, ...getMoveTargets(section, objectIds) }
+  }, [catalogByKind, editableSections, groupWritePending, selectedTables])
 
   useEffect(() => {
     if (suspendedTablesCount === 0 && filterSuspendedOnly) {
@@ -456,81 +505,112 @@ const Schema = ({
             />
             {tables && (
               <Box align="center" gap="0.2rem">
-                {selectOpen && (
-                  <Tooltip
-                    delay={350}
-                    placement="bottom"
-                    content="Copy schemas to clipboard"
-                  >
+                {selectOpen && !editableGroups && (
+                  <Tooltip delay={350} content="Copy schemas to clipboard">
                     <Button
-                      aria-label="Add metrics"
                       variant="ghost"
+                      aria-label="Copy schemas to clipboard"
                       data-hook="schema-copy-to-clipboard-button"
                       disabled={selectedTables.length === 0}
-                      onClick={copySchemasToClipboard}
+                      onClick={() => void copySchemasToClipboard()}
                     >
-                      <FileCopy size="18px" />
+                      <FileCopy size="18px" aria-hidden="true" />
                     </Button>
                   </Tooltip>
                 )}
-
                 {selectOpen && editableGroups && (
-                  <Tooltip
-                    delay={350}
-                    placement="bottom"
-                    content="Move selected objects to a group"
-                  >
-                    <Button
-                      aria-label="Move selected objects to a group"
-                      variant="ghost"
-                      data-hook="schema-move-selected-to-group-button"
-                      disabled={!canMoveSelectedTables}
-                      onClick={() =>
-                        selectedKind &&
-                        setGroupDialog({
-                          mode: "move",
-                          kind: selectedKind,
-                          objectIds: selectedTables.map((table) => table.id),
-                        })
-                      }
-                    >
-                      Move to group
-                    </Button>
-                  </Tooltip>
+                  <DropdownMenu.Root>
+                    <Tooltip delay={350} content="Selection actions">
+                      <DropdownMenu.Trigger
+                        asChild
+                        disabled={selectedTables.length === 0}
+                      >
+                        <Button variant="ghost" aria-label="Selection actions">
+                          <DotsThreeVerticalIcon
+                            size={20}
+                            weight="bold"
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      </DropdownMenu.Trigger>
+                    </Tooltip>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content sideOffset={4} align="end">
+                        <DropdownMenu.Item
+                          icon={<FileCopy size="16px" />}
+                          onSelect={() => void copySchemasToClipboard()}
+                        >
+                          Copy schemas to clipboard
+                        </DropdownMenu.Item>
+                        {bulkMove?.destinations.length ? (
+                          <DropdownMenu.Sub>
+                            <DropdownMenu.SubTrigger>
+                              Move to group
+                            </DropdownMenu.SubTrigger>
+                            <DropdownMenu.SubContent>
+                              {bulkMove.destinations.map(({ id, name }) => (
+                                <DropdownMenu.Item
+                                  key={id}
+                                  onSelect={() =>
+                                    void moveGroup(
+                                      bulkMove.kind,
+                                      bulkMove.objectIds,
+                                      id,
+                                      true,
+                                    )
+                                  }
+                                >
+                                  {name}
+                                </DropdownMenu.Item>
+                              ))}
+                            </DropdownMenu.SubContent>
+                          </DropdownMenu.Sub>
+                        ) : null}
+                        {bulkMove?.groupedIds.length ? (
+                          <DropdownMenu.Item
+                            onSelect={() =>
+                              void moveGroup(
+                                bulkMove.kind,
+                                bulkMove.groupedIds,
+                                null,
+                                true,
+                              )
+                            }
+                          >
+                            Remove from group
+                          </DropdownMenu.Item>
+                        ) : null}
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
                 )}
 
                 {selectOpen && (
                   <Tooltip
                     delay={350}
                     placement="bottom"
-                    content={
-                      <>
-                        {selectedTables.length === allSelectableTables.length
-                          ? "Deselect"
-                          : "Select"}{" "}
-                        all
-                      </>
-                    }
+                    content={<>{allSelected ? "Deselect" : "Select"} all</>}
                   >
                     <Button
                       variant="ghost"
                       data-hook="schema-select-all-button"
                       onClick={() => {
-                        if (
-                          selectedTables.length === allSelectableTables.length
-                        ) {
+                        if (allSelected) {
                           setSelectedTables([])
-                        } else {
-                          setSelectedTables(allSelectableTables)
+                        } else if (catalogByKind) {
+                          const selection: SelectedTable[] = []
+                          for (const type of Object.keys(
+                            catalogByKind,
+                          ) as QuestDB.TableKind[]) {
+                            for (const name of catalogByKind[type].keys()) {
+                              selection.push({ name, type })
+                            }
+                          }
+                          setSelectedTables(selection)
                         }
                       }}
                     >
-                      <Checkbox
-                        visible
-                        checked={
-                          selectedTables.length === allSelectableTables.length
-                        }
-                      />
+                      <Checkbox visible checked={allSelected} />
                     </Button>
                   </Tooltip>
                 )}
@@ -540,31 +620,9 @@ const Schema = ({
                     <Button
                       data-hook="schema-cancel-select-button"
                       variant="ghost"
-                      onClick={() => {
-                        setSelectedTables([])
-                        setSelectOpen(false)
-                      }}
+                      onClick={() => setSelectOpen(false)}
                     >
                       <Close size="18px" />
-                    </Button>
-                  </Tooltip>
-                )}
-
-                {!selectOpen && editableGroups && (
-                  <Tooltip
-                    delay={350}
-                    placement="bottom"
-                    content="Manage schema groups"
-                  >
-                    <Button
-                      aria-label="Manage schema groups"
-                      variant="ghost"
-                      data-hook="schema-manage-table-groups-button"
-                      onClick={() =>
-                        setGroupDialog({ mode: "manage", kind: "table" })
-                      }
-                    >
-                      Groups
                     </Button>
                   </Tooltip>
                 )}
@@ -586,14 +644,8 @@ const Schema = ({
                     <ToolbarToggleButton
                       aria-label="Select tables"
                       data-hook="schema-select-button"
-                      onClick={() => {
-                        if (selectOpen) {
-                          setSelectedTables([])
-                        }
-                        setSelectOpen(!selectOpen)
-                      }}
-                      {...(selectOpen ? { className: "selected" } : {})}
-                      selected={selectOpen}
+                      onClick={() => setSelectOpen(true)}
+                      selected={false}
                       disabled={tables?.length === 0}
                     >
                       <CheckboxCircle size="18px" />
@@ -633,9 +685,14 @@ const Schema = ({
       />
 
       <Content _loading={state.view === View.loading}>
-        {sharedGroups?.status === "unavailable" && (
+        {sharedGroups.status === "loading" && (
+          <div role="status">Loading schema groups...</div>
+        )}
+        {sharedGroups.status === "unavailable" && (
           <div role="alert">{sharedGroups.error}</div>
         )}
+        {groupError && <div role="alert">{groupError}</div>}
+        {groupWritePending && <div role="status">Saving group changes...</div>}
         <VirtualTables
           tables={tables ?? []}
           materializedViews={materializedViews}
@@ -644,50 +701,38 @@ const Schema = ({
           filterSuspendedOnly={filterSuspendedOnly}
           state={state}
           loadingError={loadingError}
-          groups={sharedGroups?.sections}
-          onMoveToGroup={
+          groups={sharedGroups.sections}
+          groupActions={
             editableGroups
-              ? (kind, id) => {
-                  setGroupDialog({ mode: "move", kind, objectIds: [id] })
+              ? {
+                  pending: groupWritePending,
+                  edit: openGroupDialog,
+                  move: (kind, objectIds, groupId) =>
+                    void moveGroup(kind, objectIds, groupId),
                 }
               : undefined
           }
         />
       </Content>
-      {editableGroups && groupDialog?.mode === "manage" && (
-        <ManageGroupsDialog
-          groups={editableGroups.sections[groupDialog.kind]?.groups ?? []}
+      {groupDialog && (
+        <GroupEditDialog
+          groups={sharedGroups.sections[groupDialog.kind]?.groups ?? []}
           kind={groupDialog.kind}
-          onKindChange={(kind) => setGroupDialog({ mode: "manage", kind })}
+          group={groupDialog.group}
           onClose={() => setGroupDialog(null)}
-          onApply={(operation) =>
-            editableGroups.apply(editableGroups.version, operation)
-          }
-        />
-      )}
-      {editableGroups && groupDialog?.mode === "move" && (
-        <MoveToGroupDialog
-          groups={editableGroups.sections[groupDialog.kind]?.groups ?? []}
-          kind={groupDialog.kind}
-          objectIds={groupDialog.objectIds}
-          onClose={() => setGroupDialog(null)}
-          onMoved={() => {
-            setGroupDialog(null)
-            setSelectOpen(false)
-          }}
-          onApply={(operation) =>
-            editableGroups.apply(editableGroups.version, operation)
-          }
+          onApply={applyGroup}
         />
       )}
     </Wrapper>
   )
 }
 
-const SchemaWithRefAndProvider = (props: Props, ref: Ref<HTMLDivElement>) => (
-  <SchemaProvider>
-    <Schema {...props} innerRef={ref} />
-  </SchemaProvider>
-)
+const SchemaWithRefAndProvider = (props: Props, ref: Ref<HTMLDivElement>) => {
+  return (
+    <SchemaProvider>
+      <Schema {...props} innerRef={ref} />
+    </SchemaProvider>
+  )
+}
 
 export default forwardRef(SchemaWithRefAndProvider)

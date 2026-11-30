@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => {
       showMaterializedViews: vi.fn(),
       showViews: vi.fn(),
       showLiveViews: vi.fn(),
+      requestSchemaGroups: vi.fn(),
     },
     virtualTables: vi.fn<[VirtualTablesProps], void>(),
     dispatch: vi.fn(),
@@ -105,8 +106,7 @@ vi.mock("../../modules/ConsoleEventTracker/events", () => ({
 vi.mock("./Toolbar/toolbar", () => ({ Toolbar: () => null }))
 vi.mock("./checkbox", () => ({ Checkbox: () => null }))
 vi.mock("./GroupsDialog", () => ({
-  ManageGroupsDialog: () => null,
-  MoveToGroupDialog: () => null,
+  GroupEditDialog: () => null,
 }))
 vi.mock("./SchemaContext", () => ({
   SchemaProvider: ({ children }: React.PropsWithChildren<unknown>) => (
@@ -166,6 +166,10 @@ beforeEach(() => {
   localStorage.clear()
   mocks.handlers.clear()
   mocks.quest.showMaterializedViews.mockResolvedValue({ type: "dql", data: [] })
+  mocks.quest.requestSchemaGroups.mockResolvedValue({
+    editable: false,
+    sections: {},
+  })
 })
 afterEach(() => {
   act(() => renderer?.unmount())

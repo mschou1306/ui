@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useMemo } from "react"
 import type { TableKind } from "../../utils/questdb/types"
 
-export type SelectedTable = { id: number; name: string; type: TableKind }
+export type SelectedTable = { name: string; type: TableKind }
 
 export const SchemaContext = createContext<{
   query: string
@@ -11,7 +11,7 @@ export const SchemaContext = createContext<{
   selectedTables: SelectedTable[]
   setSelectedTables: (tables: SelectedTable[]) => void
   handleSelectToggle: (table: SelectedTable) => void
-  selectedTablesMap: Map<string, SelectedTable>
+  selectedTableKeys: ReadonlySet<string>
   focusedIndex: number | null
   setFocusedIndex: (index: number | null) => void
 }>({
@@ -22,7 +22,7 @@ export const SchemaContext = createContext<{
   selectedTables: [],
   setSelectedTables: () => {},
   handleSelectToggle: () => {},
-  selectedTablesMap: new Map(),
+  selectedTableKeys: new Set(),
   focusedIndex: null,
   setFocusedIndex: () => {},
 })
@@ -43,23 +43,19 @@ export const SchemaProvider: React.FC<{ children: React.ReactNode }> = ({
   const [selectedTables, setSelectedTables] = useState<SelectedTable[]>([])
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null)
 
-  const selectedTablesMap = useMemo(
-    () =>
-      new Map(
-        selectedTables.map((table) => [`${table.name}-${table.type}`, table]),
-      ),
+  const selectedTableKeys = useMemo(
+    () => new Set(selectedTables.map(({ name, type }) => `${name}-${type}`)),
     [selectedTables],
   )
 
-  const handleSelectToggle = (table: SelectedTable) => {
-    const { name, type } = table
+  const handleSelectToggle = ({ name, type }: SelectedTable) => {
     const key = `${name}-${type}`
-    if (selectedTablesMap.has(key)) {
+    if (selectedTableKeys.has(key)) {
       setSelectedTables(
         selectedTables.filter((t) => `${t.name}-${t.type}` !== key),
       )
     } else {
-      setSelectedTables([...selectedTables, table])
+      setSelectedTables([...selectedTables, { name, type }])
     }
   }
 
@@ -81,7 +77,7 @@ export const SchemaProvider: React.FC<{ children: React.ReactNode }> = ({
         selectedTables,
         setSelectedTables,
         handleSelectToggle,
-        selectedTablesMap,
+        selectedTableKeys,
         focusedIndex,
         setFocusedIndex,
       }}

@@ -1,5 +1,5 @@
 import React, {
-  FC,
+  type FC,
   useCallback,
   useEffect,
   useMemo,
@@ -7,7 +7,7 @@ import React, {
   useContext,
   useRef,
 } from "react"
-import { Virtuoso, VirtuosoHandle, ListRange } from "react-virtuoso"
+import { Virtuoso, type VirtuosoHandle, type ListRange } from "react-virtuoso"
 import styled from "styled-components"
 import { Loader3, FileCopy, Restart } from "../../../components/icons"
 import { MaterializedViewIcon } from "../table-icon"
@@ -15,16 +15,14 @@ import { InfoIcon } from "@phosphor-icons/react"
 import { spinAnimation, toast } from "../../../components"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
-import { color, ErrorResult } from "../../../utils"
+import { color, type ErrorResult } from "../../../utils"
 import * as QuestDB from "../../../utils/questdb"
-import { State, View } from ".."
+import { View, type State } from ".."
 import LoadingError from "../LoadingError"
-import Row, { TreeNodeKind } from "../Row"
+import Row, { type TreeNodeKind } from "../Row"
 import {
   createTableNode,
   updateAndGetSchemaTree,
-  getNodeFromSchemaTree,
-  findRowIndexById,
   flattenTree,
   createSymbolDetailsNodes,
   createSymbolDetailsPlaceholderNodes,
@@ -38,15 +36,19 @@ import {
   VIEWS_GROUP_KEY,
   LIVEVIEWS_GROUP_KEY,
 } from "../localStorageUtils"
-import { getGroupKey, type GroupSection } from "../schemaGroups"
+import type {
+  SchemaGroup,
+  SchemaGroupsSnapshot,
+} from "../../../utils/questdb/types"
+import { getGroupKey, getMoveTargets } from "../schemaGroups"
 import { useSchema } from "../SchemaContext"
 import { getLiveViewFailure } from "../TableDetailsDrawer/healthCheck"
 import { QuestContext } from "../../../providers"
 import {
   getTableKindLabel,
-  PartitionBy,
-  SymbolColumnDetails,
-  TableKind,
+  type PartitionBy,
+  type SymbolColumnDetails,
+  type TableKind,
 } from "../../../utils/questdb/types"
 import { useSelector, useDispatch } from "react-redux"
 import { selectors, actions } from "../../../store"
@@ -54,6 +56,9 @@ import {
   ContextMenu,
   ContextMenuTrigger,
   ContextMenuContent,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   MenuItem,
 } from "../../../components/ContextMenu"
 import { copyToClipboard } from "../../../utils/copyToClipboard"
@@ -75,8 +80,12 @@ type VirtualTablesProps = {
   filterSuspendedOnly: boolean
   state: State
   loadingError: ErrorResult | null
-  groups?: Partial<Record<TableKind, GroupSection>>
-  onMoveToGroup?: (kind: TableKind, id: number) => void
+  groups: SchemaGroupsSnapshot["sections"]
+  groupActions?: {
+    pending: boolean
+    edit: (kind: TableKind, group?: SchemaGroup) => void
+    move: (kind: TableKind, objectIds: number[], groupId: string | null) => void
+  }
 }
 
 type BaseTreeColumn = {
@@ -109,7 +118,7 @@ export type TreeNode = {
   viewData?: QuestDB.View
   liveViewData?: QuestDB.LiveView
   walTableData?: QuestDB.WalTable
-  isGroup?: boolean
+  groupHeader?: { kind: TableKind; group?: SchemaGroup }
   isExpanded?: boolean
   isLoading?: boolean
   designatedTimestamp?: string
@@ -127,17 +136,30 @@ export type FlattenedTreeItem = {
 
 type TableWithColumnMatches = QuestDB.Table & { hasColumnMatches: boolean }
 
+const indexViews = <T extends { view_name: string }>(views?: T[]) => {
+  const byName = new Map<string, T>()
+  for (const view of views ?? []) {
+    if (!byName.has(view.view_name)) byName.set(view.view_name, view)
+  }
+  return byName
+}
+
 export type TreeNavigationOptions =
   | { to: "start" }
   | { to: "end" }
-  | { to: "next"; id: string }
-  | { to: "previous"; id: string }
-  | { to: "parent"; id: string }
+  | { to: "next" | "previous" | "parent"; index: number }
   | { to: "pageUp" }
   | { to: "pageDown" }
 
 export type SchemaTree = {
   [key: string]: TreeNode
+}
+
+const sectionHookLabels: Record<string, string> = {
+  [TABLES_GROUP_KEY]: "tables",
+  [MATVIEWS_GROUP_KEY]: "materialized-views",
+  [VIEWS_GROUP_KEY]: "views",
+  [LIVEVIEWS_GROUP_KEY]: "live-views",
 }
 
 const SectionHeader = styled(Row)<{ $disabled: boolean }>`
@@ -192,9 +214,9 @@ const VirtualTables: FC<VirtualTablesProps> = ({
   state,
   loadingError,
   groups,
-  onMoveToGroup,
+  groupActions,
 }) => {
-  const { query, focusedIndex, setFocusedIndex } = useSchema()
+  const { query, selectOpen, focusedIndex, setFocusedIndex } = useSchema()
   const { quest } = useContext(QuestContext)
   const allColumns = useSelector(selectors.query.getColumns)
   const activeSidebar = useSelector(selectors.console.getActiveSidebar)
@@ -224,69 +246,53 @@ const VirtualTables: FC<VirtualTablesProps> = ({
     new Map(),
   )
   const fetchedSymbolsRef = useRef<Set<string>>(new Set())
-  const schemaTreeRef = useRef<SchemaTree>(schemaTree)
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const rangeRef = useRef<ListRange | null>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   useRetainLastFocus({ virtuosoRef, focusedIndex, setFocusedIndex, wrapperRef })
 
-  const [regularTables, matViewTables, viewTables, liveViewTables] =
-    useMemo(() => {
-      return tables
-        .reduce(
-          (acc, table: QuestDB.Table) => {
-            const normalizedTableName = table.table_name.toLowerCase()
-            const normalizedQuery = query.toLowerCase()
-            const tableNameMatches =
-              normalizedTableName.includes(normalizedQuery)
-            const columnMatches =
-              !!query &&
-              !!allColumns[table.table_name]?.some((col) =>
-                col.column_name.toLowerCase().includes(normalizedQuery),
-              )
-            const shownIfFilteredSuspendedOnly = filterSuspendedOnly
-              ? table.walEnabled && table.table_suspended
-              : true
-            const shownIfFilteredWithQuery = tableNameMatches || columnMatches
-
-            if (shownIfFilteredSuspendedOnly && shownIfFilteredWithQuery) {
-              // Use table_type to categorize: 'T' = table, 'M' = matview, 'V' = view, 'L' = live view
-              // Default to 'T' (table) for backward compatibility with older servers
-              const tableType = table.table_type ?? "T"
-              const categoryIndex =
-                tableType === "M"
-                  ? 1
-                  : tableType === "V"
-                    ? 2
-                    : tableType === "L"
-                      ? 3
-                      : 0
-              acc[categoryIndex].push({
-                ...table,
-                hasColumnMatches: columnMatches,
-              })
-              return acc
-            }
-            return acc
-          },
-          [[], [], [], []] as TableWithColumnMatches[][],
+  const tablesByKind = useMemo(() => {
+    const byKind: Record<TableKind, TableWithColumnMatches[]> = {
+      table: [],
+      matview: [],
+      liveview: [],
+      view: [],
+    }
+    const normalizedQuery = query.toLowerCase()
+    for (const table of tables) {
+      if (filterSuspendedOnly && !(table.walEnabled && table.table_suspended)) {
+        continue
+      }
+      const nameMatches = table.table_name
+        .toLowerCase()
+        .includes(normalizedQuery)
+      const hasColumnMatches =
+        !!query &&
+        !!allColumns[table.table_name]?.some((column) =>
+          column.column_name.toLowerCase().includes(normalizedQuery),
         )
-        .map((tables) =>
-          tables.sort((a, b) =>
-            a.table_name
-              .toLowerCase()
-              .localeCompare(b.table_name.toLowerCase()),
-          ),
-        )
-    }, [tables, query, filterSuspendedOnly, allColumns])
+      if (nameMatches || hasColumnMatches) {
+        byKind[QuestDB.getTableKind(table)].push({
+          ...table,
+          hasColumnMatches,
+        })
+      }
+    }
+    for (const rows of Object.values(byKind)) {
+      rows.sort((a, b) =>
+        a.table_name.toLowerCase().localeCompare(b.table_name.toLowerCase()),
+      )
+    }
+    return byKind
+  }, [tables, query, filterSuspendedOnly, allColumns])
 
   const flattenedItems = useMemo(() => {
     const items: FlattenedTreeItem[] = []
     for (const node of Object.values(schemaTree)) {
-      flattenTree(node, items)
+      flattenTree(node, items, selectOpen)
     }
     return items
-  }, [schemaTree])
+  }, [schemaTree, selectOpen])
 
   const getTableSchema = async (
     tableName: string,
@@ -366,7 +372,7 @@ const VirtualTables: FC<VirtualTablesProps> = ({
   )
 
   const toggleNodeExpansion = useCallback(
-    ({ id, kind, type, isExpanded, isGroup }: TreeNode) => {
+    ({ id, kind, type, isExpanded, groupHeader }: TreeNode) => {
       const expanded = !isExpanded
       const isSymbol = kind === "column" && type === "SYMBOL"
       const children =
@@ -375,7 +381,8 @@ const VirtualTables: FC<VirtualTablesProps> = ({
 
       let nextTree = schemaTree
       // Search force-expands groups, so toggling one must not touch its saved state
-      const keys = query && isGroup ? [id] : setSectionExpanded(id, expanded)
+      const keys =
+        query && groupHeader?.group ? [id] : setSectionExpanded(id, expanded)
       for (const key of keys) {
         nextTree = updateAndGetSchemaTree(nextTree, key, (node) => ({
           ...node,
@@ -411,10 +418,9 @@ const VirtualTables: FC<VirtualTablesProps> = ({
           })
           break
         case "next": {
-          const { id: elementId } = options
           const nextIndex = Math.min(
             flattenedItems.length - 1,
-            findRowIndexById(flattenedItems, elementId) + 1,
+            options.index + 1,
           )
           virtuosoRef.current.scrollIntoView({
             index: nextIndex,
@@ -423,11 +429,7 @@ const VirtualTables: FC<VirtualTablesProps> = ({
           break
         }
         case "previous": {
-          const { id } = options
-          const prevIndex = Math.max(
-            0,
-            findRowIndexById(flattenedItems, id) - 1,
-          )
+          const prevIndex = Math.max(0, options.index - 1)
           virtuosoRef.current.scrollIntoView({
             index: prevIndex,
             done: () => setFocusedIndex(prevIndex),
@@ -435,8 +437,7 @@ const VirtualTables: FC<VirtualTablesProps> = ({
           break
         }
         case "parent": {
-          const index = findRowIndexById(flattenedItems, options.id)
-          const parentIndex = flattenedItems[index]?.parentIndex
+          const parentIndex = flattenedItems[options.index]?.parentIndex
           if (parentIndex != null) {
             virtuosoRef.current.scrollIntoView({
               index: parentIndex,
@@ -485,35 +486,26 @@ const VirtualTables: FC<VirtualTablesProps> = ({
   const renderRow = useCallback(
     (index: number) => {
       const { node: item, level } = flattenedItems[index]
-
       if (
         item.kind === "column" &&
         item.isExpanded &&
         item.type === "SYMBOL" &&
-        !fetchedSymbolsRef.current.has(item.id)
+        item.table &&
+        !fetchedSymbolsRef.current.has(item.id) &&
+        item.children.some((child) => child.isLoading)
       ) {
-        const result = getNodeFromSchemaTree(schemaTreeRef.current, item.id)
-        if (result) {
-          const isLoading = result.node.children.some(
-            (child) => child.isLoading,
+        void getOrFetchSymbolDetails(
+          item.id,
+          item.table.table_name,
+          item.name,
+        ).then((children) => {
+          setSchemaTree((currentTree) =>
+            updateAndGetSchemaTree(currentTree, item.id, (node) => ({
+              ...node,
+              children,
+            })),
           )
-          if (isLoading) {
-            const splittedId = item.id.split(":")
-            const columnName = splittedId.slice(-1)[0]
-            const tableName = splittedId.slice(-3)[0]
-
-            void getOrFetchSymbolDetails(item.id, tableName, columnName).then(
-              (children) => {
-                setSchemaTree((currentTree) =>
-                  updateAndGetSchemaTree(currentTree, item.id, (node) => ({
-                    ...node,
-                    children,
-                  })),
-                )
-              },
-            )
-          }
-        }
+        })
       }
 
       if (item.kind === "detail") {
@@ -532,54 +524,48 @@ const VirtualTables: FC<VirtualTablesProps> = ({
         )
       }
 
-      if (
-        item.id === TABLES_GROUP_KEY ||
-        item.id === MATVIEWS_GROUP_KEY ||
-        item.id === VIEWS_GROUP_KEY ||
-        item.id === LIVEVIEWS_GROUP_KEY
-      ) {
-        const groupTables = {
-          [TABLES_GROUP_KEY]: regularTables,
-          [MATVIEWS_GROUP_KEY]: matViewTables,
-          [VIEWS_GROUP_KEY]: viewTables,
-          [LIVEVIEWS_GROUP_KEY]: liveViewTables,
-        }[item.id]
-        const hookLabel = {
-          [TABLES_GROUP_KEY]: "tables",
-          [MATVIEWS_GROUP_KEY]: "materialized-views",
-          [VIEWS_GROUP_KEY]: "views",
-          [LIVEVIEWS_GROUP_KEY]: "live-views",
-        }[item.id]
-        return (
-          <SectionHeader
-            level={level}
-            $disabled={groupTables.length === 0}
-            showInSelection
-            name={item.name}
+      if (item.kind === "folder") {
+        const isSection = level === 1
+        const FolderRow = isSection ? SectionHeader : Row
+        const header = item.groupHeader
+        const hasContextMenu = Boolean(groupActions && header)
+        const row = (
+          <FolderRow
+            hasContextMenu={hasContextMenu}
+            $disabled={
+              isSection && !hasContextMenu && item.children.length === 0
+            }
             kind="folder"
+            level={level}
             index={index}
+            name={item.name}
             expanded={item.isExpanded}
-            data-hook={`${item.isExpanded ? "collapse" : "expand"}-${hookLabel}`}
+            data-hook={
+              isSection
+                ? `${item.isExpanded ? "collapse" : "expand"}-${sectionHookLabels[item.id]}`
+                : undefined
+            }
             onExpandCollapse={() => toggleNodeExpansion(item)}
             id={item.id}
             navigateInTree={navigateInTree}
           />
         )
-      }
+        if (!groupActions || !header) return row
 
-      if (item.kind === "folder") {
         return (
-          <Row
-            kind="folder"
-            level={level}
-            showInSelection={level === 2}
-            index={index}
-            name={item.name}
-            expanded={item.isExpanded}
-            onExpandCollapse={() => toggleNodeExpansion(item)}
-            id={item.id}
-            navigateInTree={navigateInTree}
-          />
+          <ContextMenu>
+            <ContextMenuTrigger asChild>
+              <div>{row}</div>
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+              <MenuItem
+                disabled={groupActions.pending}
+                onSelect={() => groupActions.edit(header.kind, header.group)}
+              >
+                {header.group ? "Delete group\u2026" : "New group\u2026"}
+              </MenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
         )
       }
 
@@ -592,6 +578,13 @@ const VirtualTables: FC<VirtualTablesProps> = ({
         // A view's WAL can suspend (its ALTER VIEW ... AS definition change is
         // a WAL transaction), but no ALTER grammar can resume it
         const suspendableKind = item.kind === "view" ? null : item.kind
+        const kind = item.kind
+        const section =
+          groupActions && !groupActions.pending && openedContextMenu === item.id
+            ? groups[kind]
+            : undefined
+        const objectIds = section && item.table ? [item.table.id] : undefined
+        const moveTargets = objectIds && getMoveTargets(section, objectIds)
         const canSuspend = suspendableKind !== null
         const liveViewFailure = item.liveViewData
           ? getLiveViewFailure(item.liveViewData)
@@ -632,7 +625,6 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                   <TableRow
                     level={level}
                     $contextMenuOpen={openedContextMenu === item.id}
-                    objectId={item.table?.id}
                     kind={item.kind}
                     name={item.name}
                     index={index}
@@ -688,17 +680,39 @@ const VirtualTables: FC<VirtualTablesProps> = ({
                 >
                   Copy schema
                 </MenuItem>
-                {onMoveToGroup && item.table && (
-                  <MenuItem
-                    data-hook="table-context-menu-move-to-group"
-                    onClick={() => {
-                      if (item.table)
-                        onMoveToGroup(item.kind as TableKind, item.table.id)
-                    }}
-                  >
-                    Move to group...
-                  </MenuItem>
-                )}
+                {groupActions &&
+                  objectIds &&
+                  moveTargets &&
+                  moveTargets.destinations.length > 0 && (
+                    <ContextMenuSub>
+                      <ContextMenuSubTrigger>
+                        Move to group
+                      </ContextMenuSubTrigger>
+                      <ContextMenuSubContent>
+                        {moveTargets.destinations.map(({ id, name }) => (
+                          <MenuItem
+                            key={id}
+                            onSelect={() =>
+                              groupActions.move(kind, objectIds, id)
+                            }
+                          >
+                            {name}
+                          </MenuItem>
+                        ))}
+                      </ContextMenuSubContent>
+                    </ContextMenuSub>
+                  )}
+                {groupActions &&
+                  moveTargets &&
+                  moveTargets.groupedIds.length > 0 && (
+                    <MenuItem
+                      onSelect={() =>
+                        groupActions.move(kind, moveTargets.groupedIds, null)
+                      }
+                    >
+                      Remove from group
+                    </MenuItem>
+                  )}
                 {(item.kind === "table" || item.kind === "matview") && (
                   <span
                     title={
@@ -825,18 +839,22 @@ const VirtualTables: FC<VirtualTablesProps> = ({
       activeSidebar,
       tableDetailsTarget,
       flattenedItems,
-      regularTables,
-      matViewTables,
-      viewTables,
-      liveViewTables,
       toggleNodeExpansion,
       openedContextMenu,
       openedSuspensionDialog,
       navigateInTree,
       getOrFetchSymbolDetails,
-      onMoveToGroup,
+      groupActions,
+      groups,
     ],
   )
+
+  const matViewsByName = useMemo(
+    () => indexViews(materializedViews),
+    [materializedViews],
+  )
+  const viewsByName = useMemo(() => indexViews(views), [views])
+  const liveViewsByName = useMemo(() => indexViews(liveViews), [liveViews])
 
   useEffect(() => {
     if (state.view === View.ready) {
@@ -845,123 +863,101 @@ const VirtualTables: FC<VirtualTablesProps> = ({
         parentId: string,
         kind: TableKind,
       ): TreeNode[] =>
-        groupTables.map((table) => {
-          const node = createTableNode(
+        groupTables.map((table) =>
+          createTableNode(
             table,
             parentId,
             kind,
-            materializedViews,
-            views,
-            liveViews,
+            {
+              matViewData:
+                kind === "matview"
+                  ? matViewsByName.get(table.table_name)
+                  : undefined,
+              viewData:
+                kind === "view" ? viewsByName.get(table.table_name) : undefined,
+              liveViewData:
+                kind === "liveview"
+                  ? liveViewsByName.get(table.table_name)
+                  : undefined,
+            },
             allColumns[table.table_name] ?? [],
-          )
-          if (table.hasColumnMatches) {
-            node.isExpanded = true
-            // Also mark the columns folder as expanded (but not persisted)
-            const columnsFolder = node.children.find((child) =>
-              child.id.endsWith(":columns"),
-            )
-            if (columnsFolder) {
-              columnsFolder.isExpanded = true
-            }
-          }
-          return node
-        })
-
-      const createGroupNode = (
-        groupKey: string,
-        groupName: string,
-        tableCount: number,
-        children: TreeNode[],
-        expandForSearch = false,
-      ): TreeNode => ({
-        id: groupKey,
-        kind: "folder",
-        name: `${groupName} (${tableCount})`,
-        isExpanded:
-          tableCount > 0 && (expandForSearch || getSectionExpanded(groupKey)),
-        children,
-      })
+            table.hasColumnMatches,
+          ),
+        )
 
       const createSection = (
         sectionKey: string,
-        label: string,
         objects: TableWithColumnMatches[],
         kind: TableKind,
-        preferences?: GroupSection,
       ): TreeNode => {
-        if (!preferences?.groups.length) {
-          return createGroupNode(
-            sectionKey,
-            label,
-            objects.length,
-            createTableNodes(objects, sectionKey, kind),
-          )
+        const preferences = groups[kind]
+        let children: TreeNode[]
+        if (preferences?.groups.length) {
+          const ungrouped: TableWithColumnMatches[] = []
+          const groupsById = new Map<
+            string,
+            { group: SchemaGroup; members: TableWithColumnMatches[] }
+          >()
+          for (const group of preferences.groups) {
+            groupsById.set(group.id, { group, members: [] })
+          }
+          for (const object of objects) {
+            const members =
+              groupsById.get(preferences.assignments[object.id])?.members ??
+              ungrouped
+            members.push(object)
+          }
+          children = createTableNodes(ungrouped, sectionKey, kind)
+          for (const { group, members } of groupsById.values()) {
+            const id = getGroupKey(sectionKey, group.id)
+            children.push({
+              id,
+              kind: "folder",
+              name: `${group.name} (${members.length})`,
+              isExpanded:
+                members.length > 0 &&
+                (Boolean(query) || getSectionExpanded(id)),
+              groupHeader: { kind, group },
+              children: createTableNodes(members, id, kind),
+            })
+          }
+        } else {
+          children = createTableNodes(objects, sectionKey, kind)
         }
 
-        const objectsByGroup = new Map<string, TableWithColumnMatches[]>(
-          preferences.groups.map((group) => [group.id, []]),
-        )
-        const ungrouped: TableWithColumnMatches[] = []
-
-        for (const object of objects) {
-          const group = objectsByGroup.get(preferences.assignments[object.id])
-          const members = group ?? ungrouped
-          members.push(object)
-        }
-
-        const children = createTableNodes(ungrouped, sectionKey, kind)
-        for (const group of preferences.groups) {
-          const members = objectsByGroup.get(group.id)!
-          const groupKey = getGroupKey(sectionKey, group.id)
-          children.push({
-            ...createGroupNode(
-              groupKey,
-              group.name,
-              members.length,
-              createTableNodes(members, groupKey, kind),
-              Boolean(query),
-            ),
-            isGroup: true,
-          })
-        }
-        return createGroupNode(
-          sectionKey,
-          label,
-          objects.length,
+        return {
+          id: sectionKey,
+          kind: "folder",
+          name: `${getTableKindLabel(kind)}s (${objects.length})`,
+          isExpanded:
+            children.length > 0 &&
+            ((Boolean(preferences?.groups.length) && Boolean(query)) ||
+              getSectionExpanded(sectionKey)),
+          groupHeader: { kind },
           children,
-          Boolean(query),
-        )
+        }
       }
 
       const newTree: SchemaTree = {
         [TABLES_GROUP_KEY]: createSection(
           TABLES_GROUP_KEY,
-          "Tables",
-          regularTables,
+          tablesByKind.table,
           "table",
-          groups?.table,
         ),
         [MATVIEWS_GROUP_KEY]: createSection(
           MATVIEWS_GROUP_KEY,
-          "Materialized views",
-          matViewTables,
+          tablesByKind.matview,
           "matview",
-          groups?.matview,
         ),
         [LIVEVIEWS_GROUP_KEY]: createSection(
           LIVEVIEWS_GROUP_KEY,
-          "Live views",
-          liveViewTables,
+          tablesByKind.liveview,
           "liveview",
-          groups?.liveview,
         ),
         [VIEWS_GROUP_KEY]: createSection(
           VIEWS_GROUP_KEY,
-          "Views",
-          viewTables,
+          tablesByKind.view,
           "view",
-          groups?.view,
         ),
       }
 
@@ -970,13 +966,10 @@ const VirtualTables: FC<VirtualTablesProps> = ({
     }
   }, [
     state.view,
-    regularTables,
-    matViewTables,
-    viewTables,
-    liveViewTables,
-    materializedViews,
-    views,
-    liveViews,
+    tablesByKind,
+    matViewsByName,
+    viewsByName,
+    liveViewsByName,
     allColumns,
     groups,
     query,
@@ -986,10 +979,6 @@ const VirtualTables: FC<VirtualTablesProps> = ({
     symbolColumnDetailsRef.current.clear()
     fetchedSymbolsRef.current.clear()
   }, [allColumns])
-
-  useEffect(() => {
-    schemaTreeRef.current = schemaTree
-  }, [schemaTree])
 
   if (state.view === View.loading) {
     return <Loading />

@@ -3,8 +3,8 @@ import type {
   InformationSchemaColumn,
   SymbolColumnDetails,
 } from "../../../utils/questdb/types"
-import { TreeNode, SchemaTree, FlattenedTreeItem } from "."
-import * as QuestDB from "../../../utils/questdb"
+import type { TreeNode, SchemaTree, FlattenedTreeItem } from "."
+import type * as QuestDB from "../../../utils/questdb"
 
 export const createSymbolDetailsNodes = (
   details: SymbolColumnDetails,
@@ -122,24 +122,11 @@ export const createTableNode = (
   table: QuestDB.Table,
   parentId: string,
   kind: QuestDB.TableKind,
-  materializedViews: QuestDB.MaterializedView[] | undefined,
-  views: QuestDB.View[] | undefined,
-  liveViews: QuestDB.LiveView[] | undefined,
+  metadata: Pick<TreeNode, "matViewData" | "viewData" | "liveViewData">,
   tableColumns: InformationSchemaColumn[],
+  hasColumnMatches: boolean,
 ): TreeNode => {
   const tableId = `${parentId}:${table.table_name}`
-  const matViewData =
-    kind === "matview"
-      ? materializedViews?.find((mv) => mv.view_name === table.table_name)
-      : undefined
-  const viewData =
-    kind === "view"
-      ? views?.find((v) => v.view_name === table.table_name)
-      : undefined
-  const liveViewData =
-    kind === "liveview"
-      ? liveViews?.find((lv) => lv.view_name === table.table_name)
-      : undefined
 
   const columnsId = `${tableId}:columns`
   const baseTablesId = `${tableId}:baseTables`
@@ -150,10 +137,8 @@ export const createTableNode = (
     kind,
     name: table.table_name,
     table,
-    matViewData,
-    viewData,
-    liveViewData,
-    isExpanded: getSectionExpanded(tableId),
+    ...metadata,
+    isExpanded: hasColumnMatches || getSectionExpanded(tableId),
     partitionBy: table.partitionBy,
     walEnabled: table.walEnabled,
     designatedTimestamp: table.designatedTimestamp,
@@ -163,7 +148,7 @@ export const createTableNode = (
         kind: "folder",
         name: "Columns",
         table,
-        isExpanded: getSectionExpanded(columnsId),
+        isExpanded: hasColumnMatches || getSectionExpanded(columnsId),
         children: createColumnNodes(table, columnsId, tableColumns),
       },
       // Only show storage details for stored kinds (not for regular views)
@@ -186,7 +171,8 @@ export const createTableNode = (
   }
 
   const baseTableName =
-    matViewData?.base_table_name ?? liveViewData?.base_table_name
+    metadata.matViewData?.base_table_name ??
+    metadata.liveViewData?.base_table_name
   if (baseTableName) {
     tableNode.children.push({
       id: baseTablesId,
@@ -224,9 +210,12 @@ export const getNodeFromSchemaTree = (
   while (currentNode.id !== id) {
     let child: TreeNode | undefined
     for (const candidate of currentNode.children) {
+      if (id === candidate.id) return { node: candidate, parent: currentNode }
+      const length = candidate.id.length
       if (
-        (id === candidate.id || id.startsWith(`${candidate.id}:`)) &&
-        (!child || candidate.id.length > child.id.length)
+        id[length] === ":" &&
+        (!child || length > child.id.length) &&
+        id.startsWith(candidate.id)
       ) {
         child = candidate
       }
@@ -261,24 +250,18 @@ export const updateAndGetSchemaTree = (
   return { ...schemaTree }
 }
 
-export const findRowIndexById = (
-  flattenedItems: FlattenedTreeItem[],
-  id: string,
-) => {
-  return flattenedItems.findIndex(({ node }) => node.id === id)
-}
-
 export const flattenTree = (
   node: TreeNode,
   items: FlattenedTreeItem[],
+  selectOpen: boolean,
   level = 1,
   parentIndex: number | null = null,
 ) => {
   const index = items.length
   items.push({ node, level, parentIndex })
-  if (node.isExpanded) {
+  if (node.isExpanded && (!selectOpen || node.kind === "folder")) {
     for (const child of node.children) {
-      flattenTree(child, items, level + 1, index)
+      flattenTree(child, items, selectOpen, level + 1, index)
     }
   }
 }

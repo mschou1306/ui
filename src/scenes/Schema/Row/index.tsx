@@ -37,7 +37,7 @@ import {
   Type as CharIcon,
   Tag,
 } from "../../../components/icons"
-import * as QuestDB from "../../../utils/questdb"
+import type * as QuestDB from "../../../utils/questdb"
 import Highlighter from "react-highlight-words"
 import { TableIcon } from "../table-icon"
 import {
@@ -59,8 +59,13 @@ import {
   isTimestamp,
   mapColumnTypeToUI,
 } from "../../Import/ImportCSVFiles/utils"
-import { TreeNavigationOptions } from "../VirtualTables"
-import { CaretRightIcon, ClockIcon, InfoIcon } from "@phosphor-icons/react"
+import type { TreeNavigationOptions } from "../VirtualTables"
+import {
+  CaretRightIcon,
+  ClockIcon,
+  DotsThreeVerticalIcon,
+  InfoIcon,
+} from "@phosphor-icons/react"
 
 export type TreeNodeKind =
   | "column"
@@ -81,8 +86,20 @@ const TABLE_NODE_KINDS: TreeNodeKind[] = [
 const isTableNodeKind = (kind: TreeNodeKind): kind is QuestDB.TableKind =>
   TABLE_NODE_KINDS.includes(kind)
 
+const openContextMenu = (element: Element) => {
+  const { left, bottom } = element.getBoundingClientRect()
+  element.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: left,
+      clientY: bottom,
+    }),
+  )
+}
+
 type Props = Readonly<{
-  objectId?: number
+  hasContextMenu?: boolean
   id: string
   index: number
   level: number
@@ -91,7 +108,6 @@ type Props = Readonly<{
   className?: string
   designatedTimestamp?: string
   expanded?: boolean
-  showInSelection?: boolean
   onExpandCollapse: () => void | Promise<void>
   onOpenDetailsDrawer?: () => void
   navigateInTree: (options: TreeNavigationOptions) => void
@@ -126,8 +142,8 @@ const Title = styled(Text)`
 `
 
 const Wrapper = styled.div<{
-  $viewDetailsButton?: boolean
-  $level?: number
+  $hasActionButton?: boolean
+  $level: number
   $selectOpen?: boolean
   $focused?: boolean
   $isPulsing?: boolean
@@ -144,11 +160,7 @@ const Wrapper = styled.div<{
 
   cursor: ${({ $selectOpen }) => ($selectOpen ? "pointer" : "default")};
 
-  ${({ $level }) =>
-    $level &&
-    `
-    padding-left: ${$level * 2 + 1}rem;
-  `}
+  padding-left: ${({ $level }) => `${$level * 2 + 1}rem`};
 
   &:hover {
     background: ${({ theme }) => theme.color.interactionHover};
@@ -172,8 +184,8 @@ const Wrapper = styled.div<{
     }
   `}
 
-  ${({ $viewDetailsButton }) =>
-    $viewDetailsButton &&
+  ${({ $hasActionButton }) =>
+    $hasActionButton &&
     `
     padding-right: 3rem;
   `}
@@ -185,13 +197,21 @@ const Wrapper = styled.div<{
     `}
 `
 
-const DetailsDrawerButton = styled(Button).attrs({ variant: "ghost" })`
+const RowActionButton = styled(Button).attrs({ variant: "ghost" })`
   position: absolute;
   right: 1rem;
   top: 50%;
   transform: translateY(-50%);
   opacity: 0;
   padding: 0.5rem;
+
+  &:focus-visible {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    opacity: 1;
+  }
 
   &&:active:not(:disabled):not([aria-disabled="true"]) {
     filter: none;
@@ -410,7 +430,7 @@ export const ColumnIcon = ({
 }
 
 const Row = ({
-  objectId,
+  hasContextMenu = false,
   className,
   designatedTimestamp,
   expanded,
@@ -419,7 +439,6 @@ const Row = ({
   partitionBy,
   walEnabled,
   onExpandCollapse,
-  showInSelection = false,
   onOpenDetailsDrawer,
   navigateInTree,
   "data-hook": dataHook,
@@ -435,7 +454,7 @@ const Row = ({
   const {
     query,
     selectOpen,
-    selectedTables,
+    selectedTableKeys,
     handleSelectToggle,
     focusedIndex,
     setFocusedIndex,
@@ -445,19 +464,19 @@ const Row = ({
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pulseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
-  const isExpandable =
-    ["folder", "table", "matview", "view", "liveview"].includes(kind) ||
-    (kind === "column" && type === "SYMBOL")
   const isTableKind = isTableNodeKind(kind)
+  const isSelectingTable = selectOpen && isTableKind
+  const isExpandable =
+    !isSelectingTable &&
+    (kind === "folder" ||
+      isTableKind ||
+      (kind === "column" && type === "SYMBOL"))
   const matchesSearch =
     ["column", "table", "matview", "view", "liveview"].includes(kind) &&
     query &&
     name.toLowerCase().includes(query.toLowerCase())
 
-  const selected = !!selectedTables.find(
-    (t: { name: string; type: TreeNodeKind }) =>
-      t.name === name && t.type === kind,
-  )
+  const selected = isSelectingTable && selectedTableKeys.has(`${name}-${kind}`)
 
   const handleExpandCollapse = () => {
     if (!isExpandable) {
@@ -468,11 +487,11 @@ const Row = ({
   }
 
   const handleClick = () => {
-    if (isTableKind && selectOpen && objectId !== undefined) {
-      handleSelectToggle({ id: objectId, name, type: kind })
+    if (isSelectingTable) {
+      handleSelectToggle({ name, type: kind })
     }
 
-    if ((!selectOpen || showInSelection) && focusedIndex !== index) {
+    if ((!selectOpen || !isTableKind) && focusedIndex !== index) {
       setFocusedIndex(index)
     }
   }
@@ -504,13 +523,9 @@ const Row = ({
     }
   }, [focusedIndex])
 
-  if (selectOpen && !isTableKind && !showInSelection) {
-    return null
-  }
-
   return (
     <Wrapper
-      $viewDetailsButton={!!onOpenDetailsDrawer}
+      $hasActionButton={!!onOpenDetailsDrawer || hasContextMenu}
       $level={level}
       $selectOpen={selectOpen}
       $focused={focusedIndex === index}
@@ -532,14 +547,28 @@ const Row = ({
         }
       }}
       onContextMenu={(e) => {
-        if (!isTableKind) {
+        if (!isTableKind && !hasContextMenu) {
           e.preventDefault()
         }
       }}
       onDoubleClick={handleExpandCollapse}
       onClick={handleClick}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        if (
+          (hasContextMenu || isTableKind) &&
+          (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+        ) {
+          e.preventDefault()
+          openContextMenu(e.currentTarget)
+          return
+        }
         e.preventDefault()
+
+        if (isSelectingTable && (e.key === " " || e.key === "Enter")) {
+          handleSelectToggle({ name, type: kind })
+          return
+        }
 
         if (
           (e.metaKey || e.ctrlKey) &&
@@ -582,13 +611,13 @@ const Row = ({
           e.key === "Tab"
 
         if (shouldGoToParent) {
-          navigateInTree({ to: "parent", id })
+          navigateInTree({ to: "parent", index })
         }
         if (shouldGoToNextSibling) {
-          navigateInTree({ to: "next", id })
+          navigateInTree({ to: "next", index })
         }
         if (e.key === "ArrowUp" || (e.shiftKey && e.key === "Tab")) {
-          navigateInTree({ to: "previous", id })
+          navigateInTree({ to: "previous", index })
         }
         if (e.key === "Home") {
           navigateInTree({ to: "start" })
@@ -708,8 +737,25 @@ const Row = ({
           )}
         </FlexRow>
       </Box>
+      {hasContextMenu && (
+        <Tooltip content="More actions" placement="top">
+          <RowActionButton
+            aria-label={`More actions for ${name}`}
+            aria-haspopup="menu"
+            size="sm"
+            className="table-menu-button"
+            onClick={(event) => {
+              event.stopPropagation()
+              openContextMenu(event.currentTarget)
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+          >
+            <DotsThreeVerticalIcon size={18} weight="bold" aria-hidden="true" />
+          </RowActionButton>
+        </Tooltip>
+      )}
       {!selectOpen && onOpenDetailsDrawer && (
-        <DetailsDrawerButton
+        <RowActionButton
           aria-label="Open table details"
           size="sm"
           className="table-menu-button"
@@ -718,7 +764,7 @@ const Row = ({
           onDoubleClick={(e) => e.stopPropagation()}
         >
           <InfoIcon size={18} color={theme.color.statusInfo} />
-        </DetailsDrawerButton>
+        </RowActionButton>
       )}
     </Wrapper>
   )

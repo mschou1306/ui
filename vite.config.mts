@@ -29,6 +29,11 @@ export default defineConfig(({ mode }) => {
   const contextPath = env.QDB_HTTP_CONTEXT_WEB_CONSOLE || ''
   const monacoPath = path.resolve(__dirname, 'node_modules', 'monaco-editor')
   const proxySettings = {
+    '/schema-groups': {
+      target: 'http://127.0.0.1:9000',
+      changeOrigin: true,
+      rewrite: (path: string) => `${contextPath}${path}`,
+    },
     '/imp': {
       target: 'http://127.0.0.1:9000',
       changeOrigin: true,

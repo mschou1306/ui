@@ -25,6 +25,8 @@ import {
   Release,
   NewsItem,
   FileCheckResponse,
+  GroupOperation,
+  SchemaGroupsSnapshot,
   UploadModeSettings,
   UploadOptions,
   UploadResult,
@@ -1015,6 +1017,64 @@ export class Client {
     const result = (await response.json()) as FileCheckResponse
     if (!session.isCurrent()) throw new SessionEndedError()
     return result
+  }
+
+  requestSchemaGroups(
+    controller: AbortController,
+  ): Promise<SchemaGroupsSnapshot>
+  requestSchemaGroups(
+    controller: AbortController,
+    edit: GroupOperation & { version: string },
+  ): Promise<SchemaGroupsSnapshot | "conflict">
+  async requestSchemaGroups(
+    controller: AbortController,
+    edit?: GroupOperation & { version: string },
+  ): Promise<SchemaGroupsSnapshot | "conflict"> {
+    const { signal } = controller
+    const session = authSessionState.capture()
+    if (edit) this._writeControllers.set(controller, false)
+    try {
+      await this.prepareRequest(signal)
+      this.ensureRequestAllowed(session, signal)
+      const headers = this.requestHeaders()
+      if (edit) {
+        headers["Content-Type"] = "application/json"
+        this._writeControllers.set(controller, true)
+      }
+      const response = await fetch("schema-groups", {
+        method: edit ? "POST" : "GET",
+        headers,
+        body: edit && JSON.stringify(edit),
+        signal,
+      })
+      if (response.status === 401) this.noteCookieSessionLost(session)
+      if (!session.isCurrent()) throw new SessionEndedError()
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+      if (edit && response.status === 409) return "conflict"
+      if (!edit && response.status === 404) {
+        return { editable: false, sections: {} }
+      }
+      const payload: unknown = await response.json().catch((error: unknown) => {
+        if (response.ok || signal.aborted) throw error
+        return null
+      })
+      if (!session.isCurrent()) throw new SessionEndedError()
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+      if (!response.ok) {
+        const action = edit ? "save" : "load"
+        const message = (payload as { error?: string } | null)?.error
+        throw new Error(
+          message ||
+            `Could not ${action} schema groups (HTTP ${response.status}).`,
+        )
+      }
+      return payload as SchemaGroupsSnapshot
+    } catch (error) {
+      if (endedFor(session, error)) throw new SessionEndedError()
+      throw error
+    } finally {
+      if (edit) this.settleWrite(controller)
+    }
   }
 
   async uploadCSVFile({

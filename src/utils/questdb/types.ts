@@ -179,6 +179,23 @@ export type TableType = "T" | "M" | "V" | "L" // Table | MaterializedView | View
 
 export type TableKind = "table" | "matview" | "view" | "liveview"
 
+export type SchemaGroup = { id: string; name: string }
+
+export type GroupSection = {
+  groups: SchemaGroup[]
+  assignments: Record<number, string>
+}
+
+export type GroupOperation = { kind: TableKind } & (
+  | { type: "create"; name: string }
+  | { type: "delete"; groupId: string }
+  | { type: "move"; objectIds: number[]; groupId: string | null }
+)
+
+export type SchemaGroupsSnapshot = {
+  sections: Partial<Record<TableKind, GroupSection>>
+} & ({ editable: false } | { editable: true; version: string })
+
 export const getTableKind = (table: Table): TableKind => {
   if (table.matView || table.table_type === "M") return "matview"
   if (table.table_type === "V") return "view"
