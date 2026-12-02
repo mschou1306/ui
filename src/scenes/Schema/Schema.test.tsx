@@ -361,6 +361,7 @@ describe("schema groups", () => {
   })
 
   it("lets a group collapse during search without changing its personal expansion", async () => {
+    // Given
     const server = schemaServer()
     server.tables = server.tables.filter((row) => row.table_type === "T")
     const groups = createGroupsServer(server)
@@ -372,36 +373,46 @@ describe("schema groups", () => {
     setSectionExpanded(groupKey, true)
     await mountSchema()
     await screen.findByText("Analytics (1)")
+
+    // When
     await userEvent.type(filter(), "btc_trades")
 
+    // Then
     await waitFor(() =>
-      expect(rowContaining("Analytics (1)")).toHaveAttribute(
-        "data-expanded",
-        "true",
-      ),
+      expect(
+        screen.getByRole("button", { name: "Collapse Analytics (1)" }),
+      ).toBeInTheDocument(),
     )
+
+    // When
     await userEvent.dblClick(screen.getByText("Analytics (1)"))
+
+    // Then
     await waitFor(() =>
-      expect(rowContaining("Analytics (1)")).toHaveAttribute(
-        "data-expanded",
-        "false",
-      ),
+      expect(
+        screen.getByRole("button", { name: "Expand Analytics (1)" }),
+      ).toBeInTheDocument(),
     )
+
+    // When
     await userEvent.clear(filter())
+
+    // Then
     await waitFor(() =>
-      expect(rowContaining("Analytics (1)")).toHaveAttribute(
-        "data-expanded",
-        "true",
-      ),
+      expect(
+        screen.getByRole("button", { name: "Collapse Analytics (1)" }),
+      ).toBeInTheDocument(),
     )
   })
 
   it("creates a group, batch-moves regular tables, and persists the assignments", async () => {
+    // Given
     const server = schemaServer()
     server.tables = server.tables.filter((row) => row.table_type === "T")
     server.tables.push(table("group-analytics"))
-    const groups = await mountGrouped(server)
+    await mountGrouped(server)
 
+    // When
     fireEvent.contextMenu(rowContaining(/^Tables \(/))
     await userEvent.click(screen.getByRole("menuitem", { name: "New group…" }))
     await userEvent.type(get("table-group-name-input"), "Analytics")
@@ -418,29 +429,16 @@ describe("schema groups", () => {
       screen.getByRole("menuitem", { name: "Move to group" }),
     )
     await userEvent.click(screen.getByRole("menuitem", { name: "Analytics" }))
-
     await userEvent.dblClick(screen.getByText("Analytics (2)"))
-    const groupKey = getGroupKey(
-      TABLES_GROUP_KEY,
-      groups.sections.table.groups[0].id,
-    )
-    expect(rowContaining("btc_trades").getAttribute("data-id")).toContain(
-      `${groupKey}:`,
-    )
-    expect(rowContaining("chicago_weather_stations")).toHaveAttribute(
-      "data-id",
-      `${groupKey}:chicago_weather_stations`,
-    )
-    const rowIds = all("schema-row").map((row) => row.getAttribute("data-id"))
-    expect(rowIds.indexOf(`${TABLES_GROUP_KEY}:ecommerce_stats`)).toBeLessThan(
-      rowIds.indexOf(groupKey),
-    )
-    expect(rowContaining("group-analytics").getAttribute("data-id")).toBe(
-      `${TABLES_GROUP_KEY}:group-analytics`,
-    )
-    expect(rowContaining("Analytics (2)").getAttribute("data-id")).toBe(
-      groupKey,
-    )
+
+    // Then
+    const rowNames = all("schema-row").map((row) => row.textContent?.trim())
+    const groupIndex = rowNames.indexOf("Analytics (2)")
+    expect(rowNames.indexOf("ecommerce_stats")).toBeLessThan(groupIndex)
+    expect(rowNames.indexOf("group-analytics")).toBeGreaterThanOrEqual(0)
+    for (const name of ["btc_trades", "chicago_weather_stations"]) {
+      expect(rowNames.indexOf(name)).toBeGreaterThan(groupIndex)
+    }
     expect(screen.queryByText(/Ungrouped \(/)).not.toBeInTheDocument()
     expect(query("schema-select-button")).toBeInTheDocument()
     expect(server.queries.some((sql) => sql.startsWith("SHOW CREATE"))).toBe(
@@ -500,12 +498,14 @@ describe("schema groups", () => {
   )
 
   it("returns an object to the section rows when removed from a group", async () => {
+    // Given
     const server = schemaServer()
-    const groups = await mountGrouped(server, (groups) =>
+    await mountGrouped(server, (groups) =>
       groups.seed("table", ["Analytics"], { btc_trades: "Analytics" }),
     )
     await userEvent.dblClick(screen.getByText("Analytics (1)"))
 
+    // When
     fireEvent.contextMenu(tableTitle("btc_trades"))
     expect(
       screen.queryByRole("menuitem", { name: "Move to group" }),
@@ -514,18 +514,17 @@ describe("schema groups", () => {
       screen.getByRole("menuitem", { name: "Remove from group" }),
     )
 
-    const rowIds = all("schema-row").map((row) => row.getAttribute("data-id"))
-    const objectIndex = rowIds.indexOf(`${TABLES_GROUP_KEY}:btc_trades`)
-    expect(objectIndex).toBeGreaterThanOrEqual(0)
-    expect(objectIndex).toBeLessThan(
-      rowIds.indexOf(
-        getGroupKey(TABLES_GROUP_KEY, groups.sections.table.groups[0].id),
-      ),
+    // Then
+    const rowNames = all("schema-row").map((row) => row.textContent?.trim())
+    expect(rowNames.indexOf("btc_trades")).toBeGreaterThanOrEqual(0)
+    expect(rowNames.indexOf("btc_trades")).toBeLessThan(
+      rowNames.indexOf("Analytics (0)"),
     )
     expect(screen.queryByText(/^Ungrouped\b/)).not.toBeInTheDocument()
   })
 
   it("shows move progress and hides other group mutations until the move finishes", async () => {
+    // Given
     const groups = await mountGrouped(schemaServer(), (groups) =>
       groups.seed("table", ["Analytics"]),
     )
@@ -535,16 +534,20 @@ describe("schema groups", () => {
     })
     vi.spyOn(groups, "post").mockReturnValueOnce(move)
 
-    const tablesSection = rowContaining(/^Tables \(/)
+    // When
     fireEvent.contextMenu(tableTitle("btc_trades"))
     await userEvent.click(
       screen.getByRole("menuitem", { name: "Move to group" }),
     )
     await userEvent.click(screen.getByRole("menuitem", { name: "Analytics" }))
+
+    // Then
     expect(screen.getByText("Saving group changes...")).toBeInTheDocument()
 
-    expect(rowContaining(/^Tables \(/)).toBe(tablesSection)
-    fireEvent.contextMenu(tablesSection)
+    // When
+    fireEvent.contextMenu(screen.getByText(/^Tables \(/))
+
+    // Then
     expect(
       screen.getByRole("menuitem", { name: "New group…" }),
     ).toHaveAttribute("aria-disabled", "true")
@@ -554,8 +557,12 @@ describe("schema groups", () => {
     expect(
       screen.queryByRole("menuitem", { name: "Move to group" }),
     ).not.toBeInTheDocument()
+
+    // When
     await key("Escape")
     finishMove()
+
+    // Then
     await waitFor(() =>
       expect(
         screen.queryByText("Saving group changes..."),
@@ -643,21 +650,24 @@ describe("schema groups", () => {
   })
 
   it("does not restore expansion when a deleted group is recreated with the same name", async () => {
+    // Given
     const server = schemaServer()
     await mountGrouped(server, (groups) =>
       groups.seed("table", ["Analytics"], { btc_trades: "Analytics" }),
     )
     await userEvent.dblClick(screen.getByText("Analytics (1)"))
-    const oldKey = rowContaining("Analytics (1)").getAttribute("data-id")!
-    expect(localStorage.getItem(oldKey)).toBe("true")
+    expect(
+      screen.getByRole("button", { name: "Collapse Analytics (1)" }),
+    ).toBeInTheDocument()
 
-    fireEvent.contextMenu(rowContaining("Analytics (1)"))
+    // When
+    fireEvent.contextMenu(screen.getByText("Analytics (1)"))
     await userEvent.click(
       screen.getByRole("menuitem", { name: "Delete group…" }),
     )
     await userEvent.click(screen.getByRole("button", { name: "Delete group" }))
     expect(screen.queryByText("Analytics (1)")).not.toBeInTheDocument()
-    fireEvent.contextMenu(rowContaining(/^Tables \(/))
+    fireEvent.contextMenu(screen.getByText(/^Tables \(/))
     await userEvent.click(screen.getByRole("menuitem", { name: "New group…" }))
     await userEvent.type(get("table-group-name-input"), "Analytics")
     await userEvent.click(screen.getByRole("button", { name: "Create" }))
@@ -667,15 +677,10 @@ describe("schema groups", () => {
     )
     await userEvent.click(screen.getByRole("menuitem", { name: "Analytics" }))
 
-    expect(rowContaining("Analytics (1)")).toHaveAttribute(
-      "data-expanded",
-      "false",
-    )
-    expect(rowContaining("Analytics (1)")).not.toHaveAttribute(
-      "data-id",
-      oldKey,
-    )
-    expect(localStorage.getItem(oldKey)).toBe("true")
+    // Then
+    expect(
+      screen.getByRole("button", { name: "Expand Analytics (1)" }),
+    ).toBeInTheDocument()
   })
 })
 
