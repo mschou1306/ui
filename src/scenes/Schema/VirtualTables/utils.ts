@@ -3,8 +3,8 @@ import type {
   InformationSchemaColumn,
   SymbolColumnDetails,
 } from "../../../utils/questdb/types"
-import { TreeNode, SchemaTree, FlattenedTreeItem } from "."
-import * as QuestDB from "../../../utils/questdb"
+import type { TreeNode, SchemaTree, FlattenedTreeItem } from "."
+import type * as QuestDB from "../../../utils/questdb"
 
 export const createSymbolDetailsNodes = (
   details: SymbolColumnDetails,
@@ -196,7 +196,7 @@ export const createTableNode = (
 export const getNodeFromSchemaTree = (
   schemaTree: SchemaTree,
   id: string,
-): { node: TreeNode; parent: TreeNode | null } | undefined => {
+): { node: TreeNode; parent: SchemaTree | TreeNode } | undefined => {
   const [sectionPart1, sectionPart2, sectionPart3] = id.split(":")
   const section = `${sectionPart1}:${sectionPart2}:${sectionPart3}`
   let currentNode = schemaTree[section]
@@ -205,7 +205,7 @@ export const getNodeFromSchemaTree = (
     return undefined
   }
 
-  let parent: TreeNode | null = null
+  let parent: SchemaTree | TreeNode = schemaTree
 
   while (currentNode.id !== id) {
     let child: TreeNode | undefined
@@ -240,14 +240,19 @@ export const updateAndGetSchemaTree = (
   }
 
   const { node, parent } = result
-  const updatedNode = update(node)
-  if (!parent) {
-    return { ...schemaTree, [id]: updatedNode }
+  const newTree = { ...schemaTree }
+  if (node) {
+    const updatedNode = update(node)
+    if (parent.id) {
+      parent.children = (parent.children as TreeNode[]).map(
+        (child: TreeNode) => (child.id === id ? updatedNode : child),
+      )
+    } else {
+      newTree[id] = updatedNode
+    }
   }
-  parent.children = parent.children.map((child) =>
-    child.id === id ? updatedNode : child,
-  )
-  return { ...schemaTree }
+
+  return newTree
 }
 
 export const flattenTree = (

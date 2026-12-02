@@ -1,5 +1,5 @@
 import React, {
-  FC,
+  type FC,
   useCallback,
   useEffect,
   useMemo,
@@ -7,7 +7,7 @@ import React, {
   useContext,
   useRef,
 } from "react"
-import { Virtuoso, VirtuosoHandle, ListRange } from "react-virtuoso"
+import { Virtuoso, type VirtuosoHandle, type ListRange } from "react-virtuoso"
 import styled from "styled-components"
 import { Loader3, FileCopy, Restart } from "../../../components/icons"
 import { MaterializedViewIcon } from "../table-icon"
@@ -15,11 +15,11 @@ import { InfoIcon } from "@phosphor-icons/react"
 import { spinAnimation, toast } from "../../../components"
 import { trackEvent } from "../../../modules/ConsoleEventTracker"
 import { ConsoleEvent } from "../../../modules/ConsoleEventTracker/events"
-import { color, ErrorResult } from "../../../utils"
+import { color, type ErrorResult } from "../../../utils"
 import * as QuestDB from "../../../utils/questdb"
-import { State, View } from ".."
+import { View, type State } from ".."
 import LoadingError from "../LoadingError"
-import Row, { TreeNodeKind } from "../Row"
+import Row, { type TreeNodeKind } from "../Row"
 import {
   createTableNode,
   updateAndGetSchemaTree,
@@ -46,9 +46,9 @@ import { getLiveViewFailure } from "../TableDetailsDrawer/healthCheck"
 import { QuestContext } from "../../../providers"
 import {
   getTableKindLabel,
-  PartitionBy,
-  SymbolColumnDetails,
-  TableKind,
+  type PartitionBy,
+  type SymbolColumnDetails,
+  type TableKind,
 } from "../../../utils/questdb/types"
 import { useSelector, useDispatch } from "react-redux"
 import { selectors, actions } from "../../../store"
@@ -404,62 +404,90 @@ const VirtualTables: FC<VirtualTablesProps> = ({
 
   const navigateInTree = useCallback(
     (options: TreeNavigationOptions) => {
-      const virtuoso = virtuosoRef.current
-      if (!virtuoso) return
-      const lastIndex = flattenedItems.length - 1
-      let index: number
-      let align: "start" | "end" | undefined
+      if (!virtuosoRef.current) {
+        return
+      }
+      const { to } = options
 
-      switch (options.to) {
+      switch (to) {
         case "start":
-          index = 0
-          align = "start"
+          virtuosoRef.current.scrollIntoView({
+            index: 0,
+            align: "start",
+            done: () => setFocusedIndex(0),
+          })
           break
         case "end":
-          index = lastIndex
-          align = "end"
+          virtuosoRef.current.scrollIntoView({
+            index: flattenedItems.length - 1,
+            align: "end",
+            done: () => setFocusedIndex(flattenedItems.length - 1),
+          })
           break
-        case "next":
-          index = Math.min(lastIndex, options.index + 1)
+        case "next": {
+          const nextIndex = Math.min(
+            flattenedItems.length - 1,
+            options.index + 1,
+          )
+          virtuosoRef.current.scrollIntoView({
+            index: nextIndex,
+            done: () => setFocusedIndex(nextIndex),
+          })
           break
-        case "previous":
-          index = Math.max(0, options.index - 1)
+        }
+        case "previous": {
+          const prevIndex = Math.max(0, options.index - 1)
+          virtuosoRef.current.scrollIntoView({
+            index: prevIndex,
+            done: () => setFocusedIndex(prevIndex),
+          })
           break
+        }
         case "parent": {
           const parentIndex = flattenedItems[options.index]?.parentIndex
-          if (parentIndex == null) return
-          index = parentIndex
+          if (parentIndex != null) {
+            virtuosoRef.current.scrollIntoView({
+              index: parentIndex,
+              done: () => setFocusedIndex(parentIndex),
+            })
+          }
           break
         }
         case "pageUp": {
           if (!rangeRef.current) return
-          const { startIndex, endIndex } = rangeRef.current
-          index =
-            focusedIndex !== -1 && focusedIndex !== startIndex
-              ? startIndex
-              : Math.max(0, startIndex - (endIndex - startIndex))
-          align = "start"
+          const { startIndex: upStart, endIndex: upEnd } = rangeRef.current
+          const upRangeLength = upEnd - upStart
+          const upIndex =
+            focusedIndex !== -1 && focusedIndex !== upStart
+              ? upStart
+              : Math.max(0, upStart - upRangeLength)
+          virtuosoRef.current.scrollIntoView({
+            index: upIndex,
+            align: "start",
+            done: () => setFocusedIndex(upIndex),
+          })
           break
         }
         case "pageDown": {
           if (!rangeRef.current) return
-          const { startIndex, endIndex } = rangeRef.current
-          index =
-            focusedIndex !== -1 && focusedIndex !== endIndex
-              ? endIndex
-              : Math.min(lastIndex, endIndex + (endIndex - startIndex))
-          align = "end"
+          const { startIndex: downStart, endIndex: downEnd } = rangeRef.current
+          const downRangeLength = downEnd - downStart
+          const downIndex =
+            focusedIndex !== -1 && focusedIndex !== downEnd
+              ? downEnd
+              : Math.min(flattenedItems.length - 1, downEnd + downRangeLength)
+          virtuosoRef.current.scrollIntoView({
+            index: downIndex,
+            align: "end",
+            done: () => setFocusedIndex(downIndex),
+          })
           break
         }
+        default:
+          break
       }
-
-      virtuoso.scrollIntoView({
-        index,
-        align,
-        done: () => setFocusedIndex(index),
-      })
     },
-    [flattenedItems, focusedIndex, setFocusedIndex],
+    [flattenedItems, virtuosoRef, rangeRef, focusedIndex, setFocusedIndex],
   )
 
   const renderRow = useCallback(
