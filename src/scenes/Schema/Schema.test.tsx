@@ -655,9 +655,7 @@ describe("schema groups", () => {
     await userEvent.click(
       screen.getByRole("menuitem", { name: "Delete group…" }),
     )
-    await userEvent.click(
-      screen.getByRole("button", { name: "Delete group", exact: true }),
-    )
+    await userEvent.click(screen.getByRole("button", { name: "Delete group" }))
     expect(screen.queryByText("Analytics (1)")).not.toBeInTheDocument()
     fireEvent.contextMenu(rowContaining(/^Tables \(/))
     await userEvent.click(screen.getByRole("menuitem", { name: "New group…" }))
@@ -859,8 +857,10 @@ describe("view catalog joins and warnings", () => {
       "data-table-name",
       "btc_trades_lv",
     )
-    // When
-    await userEvent.click(get("schema-suspension-dialog-restart-transaction"))
+    // When the dialog has loaded the view's WAL state
+    await userEvent.click(
+      await waitFor(() => get("schema-suspension-dialog-restart-transaction")),
+    )
     // Then
     await waitFor(() =>
       expect(server.queries).toContain(

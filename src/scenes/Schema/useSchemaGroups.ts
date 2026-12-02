@@ -17,7 +17,7 @@ export const useSchemaGroups = (): SharedSchemaGroups => {
     snapshot?: SchemaGroupsSnapshot
     error?: string
   }>({})
-  const request = useRef<AbortController>()
+  const request = useRef<AbortController | null>(null)
   const writing = useRef(false)
 
   useEffect(() => () => request.current?.abort(), [])
